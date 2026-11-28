@@ -8206,6 +8206,425 @@ out:
 ADBG_CASE_DEFINE(regression, 4021, xtest_tee_test_4021,
 		 "TEE_CopyObjectAttributes1() intersects object usage");
 
+#ifdef TEE_ALG_MLDSA
+#include <regression_4000_pqc_data.h>
+
+static bool sha256_matches(ADBG_Case_t *c, TEEC_Session *s, const void *buf,
+			   size_t len, const uint8_t *expect, size_t expect_len)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	uint8_t digest[32] = { };
+	size_t digest_len = sizeof(digest);
+	bool ret = false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &op, TEE_ALG_SHA256,
+						TEE_MODE_DIGEST, 0)))
+		return false;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_digest_do_final(c, s, op, buf, len, digest,
+					     &digest_len)))
+		ret = ADBG_EXPECT_BUFFER(c, expect, expect_len, digest,
+					 digest_len);
+	ta_crypt_cmd_free_operation(c, s, op);
+	return ret;
+}
+
+/* Import an ML-DSA key; a NULL priv gives a public key object */
+static TEEC_Result mldsa_import(ADBG_Case_t *c, TEEC_Session *s, uint32_t ps,
+				const void *priv, size_t priv_len,
+				const void *pub, size_t pub_len,
+				TEE_ObjectHandle *key)
+{
+	TEE_Attribute attrs[2] = { };
+	size_t n = 0;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	res = ta_crypt_cmd_allocate_transient_object(c, s,
+			priv ? TEE_TYPE_MLDSA_KEYPAIR :
+			       TEE_TYPE_MLDSA_PUBLIC_KEY, ps, key);
+	if (res)
+		return res;
+	if (priv)
+		xtest_add_attr(&n, attrs, TEE_ATTR_MLDSA_PRIVATE_VALUE, priv,
+			       priv_len);
+	if (pub)
+		xtest_add_attr(&n, attrs, TEE_ATTR_MLDSA_PUBLIC_VALUE, pub,
+			       pub_len);
+	res = ta_crypt_cmd_populate_transient_object(c, s, *key, attrs, n);
+	if (res) {
+		ta_crypt_cmd_free_transient_object(c, s, *key);
+		*key = TEE_HANDLE_NULL;
+	}
+	return res;
+}
+
+static TEEC_Result mldsa_import_attrs(ADBG_Case_t *c, TEEC_Session *s,
+				      uint32_t ps, const TEE_Attribute *attrs,
+				      size_t n, TEE_ObjectHandle *key)
+{
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	res = ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLDSA_KEYPAIR, ps, key);
+	if (res)
+		return res;
+	res = ta_crypt_cmd_populate_transient_object(c, s, *key, attrs, n);
+	ta_crypt_cmd_free_transient_object(c, s, *key);
+	*key = TEE_HANDLE_NULL;
+	return res;
+}
+
+static TEEC_Result mldsa_operate(ADBG_Case_t *c, TEEC_Session *s,
+				 uint32_t mode, uint32_t ps,
+				 TEE_ObjectHandle key,
+				 const TEE_Attribute *params, size_t num_params,
+				 const void *msg, size_t msg_len,
+				 void *sig, size_t *sig_len)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	res = ta_crypt_cmd_allocate_operation(c, s, &op, TEE_ALG_MLDSA, mode,
+					      ps);
+	if (res)
+		return res;
+	res = ta_crypt_cmd_set_operation_key(c, s, op, key);
+	if (!res) {
+		if (mode == TEE_MODE_SIGN)
+			res = ta_crypt_cmd_asymmetric_sign(c, s, op, params,
+							   num_params, msg,
+							   msg_len, sig,
+							   sig_len);
+		else
+			res = ta_crypt_cmd_asymmetric_verify(c, s, op, params,
+							     num_params, msg,
+							     msg_len, sig,
+							     *sig_len);
+	}
+	ta_crypt_cmd_free_operation(c, s, op);
+	return res;
+}
+
+static size_t mldsa_vector_params(const struct xtest_mldsa_sig_vector *v,
+				  TEE_Attribute *params)
+{
+	size_t n = 0;
+
+	if (v->ctx)
+		xtest_add_attr(&n, params, TEE_ATTR_MLDSA_CTX, v->ctx,
+			       v->ctx_len);
+	if (v->prehash)
+		xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_PREHASH,
+				     v->prehash, 0);
+	xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	return n;
+}
+
+static void xtest_tee_test_4022_vectors(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static uint8_t pk[2592];
+	static uint8_t sig[4627];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[3] = { };
+	size_t num_params = 0;
+	size_t len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(mldsa_keygen_vectors); n++) {
+		const struct xtest_mldsa_keygen_vector *v =
+			mldsa_keygen_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%u key from seed, vector %zu",
+				     v->ps, n);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_import(c, s, v->ps, v->seed, v->seed_len, NULL,
+				     0, &key))) {
+			len = sizeof(pk);
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_get_object_buffer_attribute(c, s,
+					key, TEE_ATTR_MLDSA_PUBLIC_VALUE, pk,
+					&len)))
+				sha256_matches(c, s, pk, len, v->pk_sha256,
+					       v->pk_sha256_len);
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		}
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	for (n = 0; n < ARRAY_SIZE(mldsa_sig_vectors); n++) {
+		const struct xtest_mldsa_sig_vector *v = mldsa_sig_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%u %s signature, vector %zu",
+				     v->ps, v->valid ? "deterministic" :
+				     "invalid", n);
+		num_params = mldsa_vector_params(v, params);
+
+		if (!v->valid) {
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				mldsa_import(c, s, v->ps, NULL, 0, v->pk,
+					     v->pk_len, &key))) {
+				len = v->sig_len;
+				ADBG_EXPECT_TEEC_RESULT(c,
+					TEE_ERROR_SIGNATURE_INVALID,
+					mldsa_operate(c, s, TEE_MODE_VERIFY,
+						      v->ps, key, params,
+						      num_params, v->msg,
+						      v->msg_len,
+						      (void *)v->sig, &len));
+				ta_crypt_cmd_free_transient_object(c, s, key);
+			}
+			Do_ADBG_EndSubCase(c, NULL);
+			continue;
+		}
+
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk,
+				     v->pk_len, &key))) {
+			len = sizeof(sig);
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key,
+					      params, num_params, v->msg,
+					      v->msg_len, sig, &len)) &&
+			    sha256_matches(c, s, sig, len, v->sig_sha256,
+					   v->sig_sha256_len))
+				/* The key pair also serves as verification key */
+				ADBG_EXPECT_TEEC_SUCCESS(c,
+					mldsa_operate(c, s, TEE_MODE_VERIFY,
+						      v->ps, key, params,
+						      num_params, v->msg,
+						      v->msg_len, sig, &len));
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		}
+
+		/* Without the public key, it is derived from the private key */
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0,
+				     &key))) {
+			len = sizeof(sig);
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_get_object_buffer_attribute(c, s,
+					key, TEE_ATTR_MLDSA_PUBLIC_VALUE, sig,
+					&len)))
+				ADBG_EXPECT_BUFFER(c, v->pk, v->pk_len, sig,
+						   len);
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		}
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/*
+ * A generated key has both its seed and its expanded private key, and a
+ * key may be imported with both if they match, as PKCS#11 v3.2 does.
+ */
+static void xtest_tee_test_4022_both_forms(ADBG_Case_t *c, TEEC_Session *s,
+					   uint32_t ps, TEE_ObjectHandle key)
+{
+	static uint8_t sk[4896];
+	TEE_ObjectHandle key2 = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	uint8_t seed[32] = { };
+	size_t seed_len = sizeof(seed);
+	size_t sk_len = sizeof(sk);
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLDSA_PRIVATE_VALUE, seed, &seed_len)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLDSA_PRIVATE_KEY, sk, &sk_len)))
+		return;
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, seed_len, ==, sizeof(seed));
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, sk_len, ==,
+				     ps == 44 ? 2560 : ps == 65 ? 4032 : 4896);
+
+	xtest_add_attr(&n, attrs, TEE_ATTR_MLDSA_PRIVATE_VALUE, seed,
+		       seed_len);
+	xtest_add_attr(&n, attrs, TEE_ATTR_MLDSA_PRIVATE_KEY, sk, sk_len);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLDSA_KEYPAIR, ps, &key2))) {
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_populate_transient_object(c, s, key2,
+							       attrs, n));
+		ta_crypt_cmd_free_transient_object(c, s, key2);
+	}
+
+	/* A private key that does not match the seed is refused */
+	sk[sk_len - 1] ^= 1;
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_BAD_PARAMETERS,
+		mldsa_import_attrs(c, s, ps, attrs, n, &key2));
+}
+
+static void xtest_tee_test_4022_generated(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint32_t ps_list[] = { 44, 65, 87 };
+	static const uint8_t ctx[] = "xtest ML-DSA context";
+	static uint8_t msg[] = "xtest ML-DSA message";
+	static uint8_t sig1[4627];
+	static uint8_t sig2[4627];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[1] = { };
+	size_t num_params = 0;
+	size_t len1 = 0;
+	size_t len2 = 0;
+	size_t n = 0;
+
+	xtest_add_attr(&num_params, params, TEE_ATTR_MLDSA_CTX, ctx,
+		       sizeof(ctx));
+
+	for (n = 0; n < ARRAY_SIZE(ps_list); n++) {
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%u generated key", ps_list[n]);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLDSA_KEYPAIR, ps_list[n], &key)))
+			goto next;
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, ps_list[n], NULL,
+						  0)))
+			goto next;
+
+		/* Hedged by default: two signatures of a message differ */
+		len1 = sizeof(sig1);
+		len2 = sizeof(sig2);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_SIGN, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig1, &len1)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_SIGN, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig2, &len2)))
+			goto next;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len1, ==, len2);
+		ADBG_EXPECT_TRUE(c, memcmp(sig1, sig2, len1) != 0);
+
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig1, &len1));
+		/* A different context string, message or signature fails */
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      NULL, 0, msg, sizeof(msg), sig1, &len1));
+		msg[0] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig1, &len1));
+		msg[0] ^= 1;
+		sig1[len1 / 2] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig1, &len1));
+		len1--;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig2, &len1));
+
+		/* Too small a signature buffer reports the size needed */
+		len1 = 16;
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+			mldsa_operate(c, s, TEE_MODE_SIGN, ps_list[n], key,
+				      params, num_params, msg, sizeof(msg),
+				      sig1, &len1));
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len1, ==, len2);
+
+		xtest_tee_test_4022_both_forms(c, s, ps_list[n], key);
+next:
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/*
+ * GP v1.4 flags the ML-DSA private value ID as public. Only an extractable
+ * key may hand it out, and then it is the 32-byte seed.
+ */
+static void xtest_tee_test_4022_protection(ADBG_Case_t *c, TEEC_Session *s)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	uint8_t buf[64] = { };
+	size_t len = sizeof(buf);
+	uint32_t ret_orig = 0;
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA private value protection");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLDSA_KEYPAIR, 44, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key, 44, NULL, 0)))
+		goto out;
+
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLDSA_PRIVATE_VALUE, buf, &len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 32);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_restrict_object_usage(c, s, key,
+						   TEE_USAGE_SIGN)))
+		goto out;
+	/*
+	 * The TA panics on the refused attribute. Invoke directly, the
+	 * helper expects errors to originate from the TA.
+	 */
+	op.params[0].value.a = (uint32_t)(uintptr_t)key;
+	op.params[0].value.b = TEE_ATTR_MLDSA_PRIVATE_VALUE;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = sizeof(buf);
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_OUTPUT, TEEC_NONE,
+					 TEEC_NONE);
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+		TEEC_InvokeCommand(s, TA_CRYPT_CMD_GET_OBJECT_BUFFER_ATTRIBUTE,
+				   &op, &ret_orig));
+	ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE, ret_orig);
+	key = TEE_HANDLE_NULL;
+	TEEC_CloseSession(s);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
+					&ret_orig));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4022(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLDSA,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("ML-DSA not supported: skip subcase");
+		goto out;
+	}
+
+	xtest_tee_test_4022_vectors(c, &session);
+	xtest_tee_test_4022_generated(c, &session);
+	xtest_tee_test_4022_protection(c, &session);
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4022, xtest_tee_test_4022,
+		 "Test TEE Internal API ML-DSA (FIPS 204)");
+#endif /* TEE_ALG_MLDSA */
+
 /*
  * GP TEE Internal Core API v1.4 Panic masking and _PS functions
  */
