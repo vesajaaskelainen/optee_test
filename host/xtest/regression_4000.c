@@ -803,7 +803,8 @@ static TEEC_Result ta_crypt_cmd_asymmetric_operate(ADBG_Case_t *c,
 						    ret_orig);
 	}
 
-	if (res == TEEC_SUCCESS)
+	/* On a short buffer the size is the one needed */
+	if (res == TEEC_SUCCESS || res == TEEC_ERROR_SHORT_BUFFER)
 		*dst_len = op.params[3].tmpref.size;
 
 	free(buf);
