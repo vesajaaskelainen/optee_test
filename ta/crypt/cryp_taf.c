@@ -709,6 +709,72 @@ TEE_Result ta_entry_derive_key(uint32_t param_type, TEE_Param params[4])
 	return TEE_SUCCESS;
 }
 
+#ifdef TEE_ALG_MLKEM
+TEE_Result ta_entry_encapsulate_key(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+	TEE_ObjectHandle key = obj_handle_lookup(params[0].value.b);
+	TEE_Result res = TEE_ERROR_GENERIC;
+	TEE_Attribute *attrs = NULL;
+	uint32_t attr_count = 0;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_OUTPUT,
+			   TEE_PARAM_TYPE_VALUE_INPUT));
+
+	res = unpack_attrs(params[1].memref.buffer, params[1].memref.size,
+			   &attrs, &attr_count);
+	if (res != TEE_SUCCESS)
+		return res;
+
+	res = TEE_EncapsulateKey(op, params[3].value.a, attrs, attr_count,
+				 params[2].memref.buffer,
+				 &params[2].memref.size, key);
+	TEE_Free(attrs);
+	return res;
+}
+
+TEE_Result ta_entry_decapsulate_key(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+	TEE_ObjectHandle key = obj_handle_lookup(params[0].value.b);
+	TEE_Result res = TEE_ERROR_GENERIC;
+	TEE_Attribute *attrs = NULL;
+	uint32_t attr_count = 0;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_VALUE_INPUT));
+
+	res = unpack_attrs(params[1].memref.buffer, params[1].memref.size,
+			   &attrs, &attr_count);
+	if (res != TEE_SUCCESS)
+		return res;
+
+	res = TEE_DecapsulateKey(op, params[3].value.a, attrs, attr_count,
+				 params[2].memref.buffer,
+				 params[2].memref.size, key);
+	TEE_Free(attrs);
+	return res;
+}
+#else
+TEE_Result ta_entry_encapsulate_key(uint32_t param_type __unused,
+				    TEE_Param params[4] __unused)
+{
+	return TEE_ERROR_NOT_SUPPORTED;
+}
+
+TEE_Result ta_entry_decapsulate_key(uint32_t param_type __unused,
+				    TEE_Param params[4] __unused)
+{
+	return TEE_ERROR_NOT_SUPPORTED;
+}
+#endif
+
 TEE_Result ta_entry_mask_panics(uint32_t param_type, TEE_Param params[4])
 {
 	TEE_Result res = TEE_ERROR_GENERIC;
