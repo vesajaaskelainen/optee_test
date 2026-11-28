@@ -138,6 +138,26 @@ struct tee_attr_packed {
 	uint32_t b;
 };
 
+/*
+ * GP TEE Internal Core API v1.4 assigns the ML-DSA and ML-KEM key attributes
+ * IDs that have TEE_ATTR_BIT_VALUE set although they hold binary data.
+ */
+bool xtest_attr_is_value(uint32_t attr_id)
+{
+	switch (attr_id) {
+#ifdef TEE_ATTR_MLDSA_PUBLIC_VALUE
+	case TEE_ATTR_MLDSA_PUBLIC_VALUE:
+	case TEE_ATTR_MLDSA_PRIVATE_VALUE:
+	case TEE_ATTR_MLKEM_PUBLIC_VALUE:
+	case TEE_ATTR_MLKEM_PRIVATE_VALUE:
+	case TEE_ATTR_MLKEM_SEED:
+		return false;
+#endif
+	default:
+		return attr_id & TEE_ATTR_BIT_VALUE;
+	}
+}
+
 TEE_Result pack_attrs(const TEE_Attribute *attrs, uint32_t attr_count,
 		      uint8_t **buf, size_t *blen)
 {
@@ -153,7 +173,7 @@ TEE_Result pack_attrs(const TEE_Attribute *attrs, uint32_t attr_count,
 
 	bl = sizeof(uint32_t) + sizeof(struct tee_attr_packed) * attr_count;
 	for (n = 0; n < attr_count; n++) {
-		if ((attrs[n].attributeID & TEE_ATTR_BIT_VALUE) != 0)
+		if (xtest_attr_is_value(attrs[n].attributeID))
 			continue; /* Only memrefs need to be updated */
 
 		if (!attrs[n].content.ref.buffer)
@@ -177,7 +197,7 @@ TEE_Result pack_attrs(const TEE_Attribute *attrs, uint32_t attr_count,
 
 	for (n = 0; n < attr_count; n++) {
 		a[n].attr_id = attrs[n].attributeID;
-		if (attrs[n].attributeID & TEE_ATTR_BIT_VALUE) {
+		if (xtest_attr_is_value(attrs[n].attributeID)) {
 			a[n].a = attrs[n].content.value.a;
 			a[n].b = attrs[n].content.value.b;
 			continue;

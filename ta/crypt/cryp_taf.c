@@ -11,6 +11,7 @@
 #include <tee_internal_api.h>
 #include <trace.h>
 #include <user_ta_header.h>
+#include <utee_defines.h>
 
 #include "handle.h"
 
@@ -423,6 +424,16 @@ struct attr_packed {
 	uint32_t b;
 };
 
+static bool attr_is_value(uint32_t attr_id)
+{
+#ifdef TEE_ATTR_IS_VALUE
+	/* Handles the GP v1.4 attribute IDs with a misleading value bit */
+	return TEE_ATTR_IS_VALUE(attr_id);
+#else
+	return attr_id & TEE_ATTR_FLAG_VALUE;
+#endif
+}
+
 static TEE_Result unpack_attrs(const uint8_t *buf, size_t blen,
 			       TEE_Attribute **attrs, uint32_t *attr_count)
 {
@@ -452,7 +463,7 @@ static TEE_Result unpack_attrs(const uint8_t *buf, size_t blen,
 			uintptr_t p;
 
 			a[n].attributeID = ap[n].id;
-			if (ap[n].id & TEE_ATTR_FLAG_VALUE) {
+			if (attr_is_value(ap[n].id)) {
 				a[n].content.value.a = ap[n].a;
 				a[n].content.value.b = ap[n].b;
 				continue;
