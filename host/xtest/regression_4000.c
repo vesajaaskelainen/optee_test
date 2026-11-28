@@ -5247,7 +5247,7 @@ static bool test_keygen_attributes(ADBG_Case_t *c, TEEC_Session *s,
 	size_t m = 0;
 
 	for (m = 0; m < num_attrs; m++) {
-		if ((attrs[m].attr & TEE_ATTR_BIT_VALUE) == 0) {
+		if (!xtest_attr_is_value(attrs[m].attr)) {
 			out_size = sizeof(out);
 			memset(out, 0, sizeof(out));
 			if (!ADBG_EXPECT_TEEC_SUCCESS(c,

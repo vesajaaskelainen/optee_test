@@ -8,6 +8,7 @@
 
 #include <adbg.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <tee_api_defines.h>
 #include <tee_api_types.h>
 #include <tee_api_compat.h>
@@ -103,6 +104,7 @@ TEEC_Result ta_os_test_cmd_client_identity(TEEC_Session *session,
 					   uint32_t *login,
 					   TEEC_UUID *client_uuid);
 
+bool xtest_attr_is_value(uint32_t attr_id);
 void xtest_add_attr(size_t *attr_count, TEE_Attribute *attrs,
 			   uint32_t attr_id, const void *buf, size_t len);
 void xtest_add_attr_value(size_t *attr_count, TEE_Attribute *attrs,
