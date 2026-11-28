@@ -9346,6 +9346,268 @@ ADBG_CASE_DEFINE(regression, 4024, xtest_tee_test_4024,
 #endif /* OPENSSL_VERSION_NUMBER >= 0x30500000L */
 #endif /* OPENSSL_FOUND && TEE_ALG_MLDSA && TEE_ALG_MLKEM */
 
+#if defined(TEE_ALG_MLDSA) && defined(TEE_ALG_MLKEM)
+static TEEC_Result ta_crypt_cmd_persistent(ADBG_Case_t *c, TEEC_Session *s,
+					   uint32_t cmd, TEE_ObjectHandle from,
+					   const char *id,
+					   TEE_ObjectHandle *o)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)from <= UINT32_MAX);
+	if (cmd == TA_CRYPT_CMD_CREATE_PERSISTENT_OBJECT) {
+		op.params[0].value.a = (uint32_t)(uintptr_t)from;
+		op.params[0].value.b = TEE_STORAGE_PRIVATE;
+	} else {
+		op.params[0].value.a = TEE_STORAGE_PRIVATE;
+	}
+	op.params[1].tmpref.buffer = (void *)id;
+	op.params[1].tmpref.size = strlen(id);
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_VALUE_OUTPUT, TEEC_NONE);
+
+	res = TEEC_InvokeCommand(s, cmd, &op, &ret_orig);
+	if (res != TEEC_SUCCESS)
+		(void)ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TRUSTED_APP,
+						    ret_orig);
+	else
+		*o = (TEE_ObjectHandle)(uintptr_t)op.params[2].value.a;
+	return res;
+}
+
+static TEEC_Result ta_crypt_cmd_close_object(ADBG_Case_t *c, TEEC_Session *s,
+					     TEE_ObjectHandle o, bool delete)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)o <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)o;
+	op.params[0].value.b = delete;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT, TEEC_NONE,
+					 TEEC_NONE, TEEC_NONE);
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_CLOSE_OBJECT, &op,
+				  &ret_orig);
+}
+
+/*
+ * Store the transient key *o under id and replace *o with the persistent
+ * object, opened again in a new session, so that the key is read back
+ * from storage. *stored tells drop_key() what to remove.
+ */
+static bool persist_and_reopen(ADBG_Case_t *c, TEEC_Session *s,
+			       TEE_ObjectHandle *o, const char *id,
+			       bool *stored)
+{
+	TEE_ObjectHandle po = TEE_HANDLE_NULL;
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_persistent(c, s,
+			TA_CRYPT_CMD_CREATE_PERSISTENT_OBJECT, *o, id, &po)))
+		return false;
+	*stored = true;
+	ta_crypt_cmd_free_transient_object(c, s, *o);
+	*o = TEE_HANDLE_NULL;
+	ta_crypt_cmd_close_object(c, s, po, false);
+
+	TEEC_CloseSession(s);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return false;
+
+	return ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_persistent(c, s,
+			TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT, TEE_HANDLE_NULL,
+			id, o));
+}
+
+/*
+ * Remove the key of persist_and_reopen(): the transient key until it is
+ * stored, then the stored object, opened again if reopening it failed
+ */
+static void drop_key(ADBG_Case_t *c, TEEC_Session *s, TEE_ObjectHandle key,
+		     bool stored, const char *id)
+{
+	if (!stored) {
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		return;
+	}
+
+	if (key == TEE_HANDLE_NULL &&
+	    ta_crypt_cmd_persistent(c, s, TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT,
+				    TEE_HANDLE_NULL, id, &key))
+		return;
+	ta_crypt_cmd_close_object(c, s, key, true);
+}
+
+static void xtest_tee_test_4025_mldsa(ADBG_Case_t *c, TEEC_Session *s,
+				      bool from_seed)
+{
+	static const uint8_t msg[] = "xtest ML-DSA persistent key";
+	static uint8_t sig1[4627];
+	static uint8_t sig2[4627];
+	const struct xtest_mldsa_sig_vector *v = mldsa_sig_vectors + 1;
+	const char *id = "xtest_4025_mldsa";
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	bool stored = false;
+	TEE_Attribute params[1] = { };
+	uint8_t priv[32] = { };
+	size_t num_params = 0;
+	size_t len1 = sizeof(sig1);
+	size_t len2 = sizeof(sig2);
+	size_t len = sizeof(priv);
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA-%u persistent key, %s", v->ps,
+			     from_seed ? "generated" : "expanded");
+	xtest_add_attr_value(&num_params, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	if (from_seed) {
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLDSA_KEYPAIR, v->ps, &key)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, v->ps, NULL, 0)))
+			goto out;
+	} else if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk, v->pk_len,
+			     &key))) {
+		goto out;
+	}
+
+	/* The stored key signs exactly like the original one */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			      num_params, msg, sizeof(msg), sig1, &len1)) ||
+	    !persist_and_reopen(c, s, &key, id, &stored) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			      num_params, msg, sizeof(msg), sig2, &len2)))
+		goto out;
+	ADBG_EXPECT_BUFFER(c, sig1, len1, sig2, len2);
+
+	/* A generated key is kept as its seed, an expanded one is not */
+	if (from_seed) {
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLDSA_PRIVATE_VALUE, priv, &len)))
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, sizeof(priv));
+	} else {
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLDSA_PRIVATE_VALUE, priv, &len));
+	}
+out:
+	drop_key(c, s, key, stored, id);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4025_mlkem(ADBG_Case_t *c, TEEC_Session *s,
+				      bool from_seed)
+{
+	static uint8_t ek[1184];
+	static uint8_t ct[1088];
+	const struct xtest_mlkem_decaps_vector *v = mlkem_decaps_vectors + 1;
+	const char *id = "xtest_4025_mlkem";
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	bool stored = false;
+	TEE_ObjectHandle pub = TEE_HANDLE_NULL;
+	uint8_t ss1[32] = { };
+	uint8_t ss2[32] = { };
+	uint8_t seed[64] = { };
+	size_t ek_len = sizeof(ek);
+	size_t ct_len = sizeof(ct);
+	size_t len = sizeof(seed);
+	uint32_t a = 0;
+	uint32_t b = 0;
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM-%u persistent key, %s", v->ps,
+			     from_seed ? "generated" : "expanded");
+	if (from_seed) {
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLKEM_KEYPAIR, v->ps, &key)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, v->ps, NULL, 0)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLKEM_PUBLIC_VALUE, ek, &ek_len)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_import(c, s, v->ps, NULL, 0, ek, ek_len, &pub)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_kem(c, s, TEE_MODE_ENCAPSULATE, v->ps, pub,
+				  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss1)))
+			goto out;
+		ta_crypt_cmd_free_transient_object(c, s, pub);
+		pub = TEE_HANDLE_NULL;
+	} else {
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_import(c, s, v->ps, v->dk, v->dk_len, v->ek,
+				     v->ek_len, &key)))
+			goto out;
+		memcpy(ct, v->ct, v->ct_len);
+		ct_len = v->ct_len;
+		memcpy(ss1, v->ss, sizeof(ss1));
+	}
+
+	/* The stored key decapsulates like the original one */
+	if (!persist_and_reopen(c, s, &key, id, &stored) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_kem(c, s, TEE_MODE_DECAPSULATE, v->ps, key,
+			  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss2)))
+		goto out;
+	ADBG_EXPECT_BUFFER(c, ss1, sizeof(ss1), ss2, sizeof(ss2));
+
+	/* TEE_ATTR_MLKEM_IS_SEED and the seed survive storage */
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_value_attribute(c, s, key,
+			TEE_ATTR_MLKEM_IS_SEED, &a, &b)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==, from_seed);
+	ADBG_EXPECT_TEEC_RESULT(c, from_seed ? TEEC_SUCCESS :
+				TEEC_ERROR_ITEM_NOT_FOUND,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLKEM_SEED, seed, &len));
+out:
+	if (pub != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, pub);
+	drop_key(c, s, key, stored, id);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4025(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLDSA,
+					    TEE_CRYPTO_ELEMENT_NONE) ||
+	    !ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLKEM,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("ML-DSA or ML-KEM not supported: skip subcase");
+		goto out;
+	}
+
+	xtest_tee_test_4025_mldsa(c, &session, true);
+	xtest_tee_test_4025_mldsa(c, &session, false);
+	xtest_tee_test_4025_mlkem(c, &session, true);
+	xtest_tee_test_4025_mlkem(c, &session, false);
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4025, xtest_tee_test_4025,
+		 "Test persistent ML-DSA and ML-KEM keys");
+#endif /* TEE_ALG_MLDSA && TEE_ALG_MLKEM */
+
 /*
  * GP TEE Internal Core API v1.4 Panic masking and _PS functions
  */
