@@ -9056,6 +9056,296 @@ ADBG_CASE_DEFINE(regression, 4023, xtest_tee_test_4023,
 		 "Test TEE Internal API ML-KEM (FIPS 203)");
 #endif /* TEE_ALG_MLKEM */
 
+#if defined(OPENSSL_FOUND) && defined(TEE_ALG_MLDSA) && defined(TEE_ALG_MLKEM)
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+#include <openssl/core_names.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/params.h>
+#include <openssl/rand.h>
+
+/*
+ * Cross-check the TEE against OpenSSL (>= 3.5) in the normal world, with
+ * random inputs: same keys from the same seeds, byte-identical
+ * deterministic signatures, signatures and shared secrets accepted by the
+ * other side.
+ */
+#define XTEST_4024_ITERATIONS	3
+
+static EVP_PKEY *ossl_keygen_seed(const char *alg, const uint8_t *seed,
+				  size_t seed_len)
+{
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, alg, NULL);
+	OSSL_PARAM p[] = {
+		OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED,
+					(void *)seed, seed_len),
+		OSSL_PARAM_END
+	};
+	EVP_PKEY *pk = NULL;
+
+	/* "seed" for both ML-DSA and ML-KEM */
+	if (!ctx || EVP_PKEY_keygen_init(ctx) <= 0 ||
+	    EVP_PKEY_CTX_set_params(ctx, p) <= 0 ||
+	    EVP_PKEY_generate(ctx, &pk) <= 0)
+		pk = NULL;
+	EVP_PKEY_CTX_free(ctx);
+	return pk;
+}
+
+static bool ossl_get(EVP_PKEY *pk, const char *which, uint8_t *b,
+		     size_t *len)
+{
+	return EVP_PKEY_get_octet_string_param(pk, which, b, *len, len) > 0;
+}
+
+static bool ossl_mldsa(EVP_PKEY *pk, const char *alg, bool sign,
+		       bool deterministic, const uint8_t *ctxs,
+		       size_t ctx_len, const uint8_t *msg, size_t msg_len,
+		       uint8_t *sig, size_t *sig_len)
+{
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pk, NULL);
+	EVP_SIGNATURE *s = EVP_SIGNATURE_fetch(NULL, alg, NULL);
+	int det = deterministic;
+	OSSL_PARAM p[] = {
+		OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+					(void *)ctxs, ctx_len),
+		OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &det),
+		OSSL_PARAM_END
+	};
+	bool ok = false;
+
+	if (sign)
+		ok = ctx && s && EVP_PKEY_sign_message_init(ctx, s, p) > 0 &&
+		     EVP_PKEY_sign(ctx, sig, sig_len, msg, msg_len) > 0;
+	else
+		ok = ctx && s && EVP_PKEY_verify_message_init(ctx, s, p) > 0 &&
+		     EVP_PKEY_verify(ctx, sig, *sig_len, msg, msg_len) == 1;
+	EVP_SIGNATURE_free(s);
+	EVP_PKEY_CTX_free(ctx);
+	ERR_clear_error();
+	return ok;
+}
+
+static void xtest_tee_test_4024_mldsa(ADBG_Case_t *c, TEEC_Session *s,
+				      uint32_t ps, unsigned int it)
+{
+	static uint8_t pk1[2592];
+	static uint8_t pk2[2592];
+	static uint8_t sig1[4627];
+	static uint8_t sig2[4627];
+	char alg[16] = { };
+	uint8_t seed[32] = { };
+	uint8_t ctxs[32] = { };
+	uint8_t msg[100] = { };
+	TEE_Attribute params[2] = { };
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	EVP_PKEY *ok_key = NULL;
+	size_t num_params = 0;
+	size_t len1 = 0;
+	size_t len2 = 0;
+
+	snprintf(alg, sizeof(alg), "ML-DSA-%u", ps);
+	Do_ADBG_BeginSubCase(c, "%s against OpenSSL, iteration %u", alg, it);
+	if (!ADBG_EXPECT_COMPARE_SIGNED(c, RAND_bytes(seed, sizeof(seed)),
+					==, 1) ||
+	    !ADBG_EXPECT_COMPARE_SIGNED(c, RAND_bytes(ctxs, sizeof(ctxs)),
+					==, 1) ||
+	    !ADBG_EXPECT_COMPARE_SIGNED(c, RAND_bytes(msg, sizeof(msg)),
+					==, 1))
+		goto out;
+	ok_key = ossl_keygen_seed(alg, seed, sizeof(seed));
+	if (!ADBG_EXPECT_NOT_NULL(c, ok_key))
+		goto out;
+
+	/* Same key from the same seed */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_import(c, s, ps, seed, sizeof(seed), NULL, 0, &key)))
+		goto out;
+	len1 = sizeof(pk1);
+	len2 = sizeof(pk2);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLDSA_PUBLIC_VALUE, pk1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_get(ok_key, OSSL_PKEY_PARAM_PUB_KEY,
+					  pk2, &len2)) ||
+	    !ADBG_EXPECT_BUFFER(c, pk2, len2, pk1, len1))
+		goto out;
+
+	/* Byte-identical deterministic signatures */
+	xtest_add_attr(&num_params, params, TEE_ATTR_MLDSA_CTX, ctxs,
+		       sizeof(ctxs));
+	xtest_add_attr_value(&num_params, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	len1 = sizeof(sig1);
+	len2 = sizeof(sig2);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, ps, key, params,
+			      num_params, msg, sizeof(msg), sig1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_mldsa(ok_key, alg, true, true, ctxs,
+					    sizeof(ctxs), msg, sizeof(msg),
+					    sig2, &len2)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig2, len2, sig1, len1))
+		goto out;
+
+	/* Hedged signatures of each side verify on the other side */
+	len1 = sizeof(sig1);
+	len2 = sizeof(sig2);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, ps, key, params, 1, msg,
+			      sizeof(msg), sig1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_mldsa(ok_key, alg, false, false, ctxs,
+					    sizeof(ctxs), msg, sizeof(msg),
+					    sig1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_mldsa(ok_key, alg, true, false, ctxs,
+					    sizeof(ctxs), msg, sizeof(msg),
+					    sig2, &len2)))
+		goto out;
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_VERIFY, ps, key, params, 1, msg,
+			      sizeof(msg), sig2, &len2));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	EVP_PKEY_free(ok_key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4024_mlkem(ADBG_Case_t *c, TEEC_Session *s,
+				      uint32_t ps, unsigned int it)
+{
+	static uint8_t k1[3168];
+	static uint8_t k2[3168];
+	static uint8_t ct[1568];
+	char alg[16] = { };
+	uint8_t seed[64] = { };
+	uint8_t ss1[32] = { };
+	uint8_t ss2[32] = { };
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle pub = TEE_HANDLE_NULL;
+	TEE_Attribute attr = { };
+	EVP_PKEY_CTX *ctx = NULL;
+	EVP_PKEY *ok_key = NULL;
+	size_t ek_len = 0;
+	size_t ss_len = 0;
+	size_t ct_len = 0;
+	size_t len1 = 0;
+	size_t len2 = 0;
+	size_t n = 0;
+
+	snprintf(alg, sizeof(alg), "ML-KEM-%u", ps);
+	Do_ADBG_BeginSubCase(c, "%s against OpenSSL, iteration %u", alg, it);
+	if (!ADBG_EXPECT_COMPARE_SIGNED(c, RAND_bytes(seed, sizeof(seed)),
+					==, 1))
+		goto out;
+	ok_key = ossl_keygen_seed(alg, seed, sizeof(seed));
+	if (!ADBG_EXPECT_NOT_NULL(c, ok_key))
+		goto out;
+
+	/* Same key pair from the same seed */
+	xtest_add_attr(&n, &attr, TEE_ATTR_MLKEM_SEED, seed, sizeof(seed));
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLKEM_KEYPAIR, ps, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, key, &attr, n)))
+		goto out;
+	len1 = sizeof(k1);
+	len2 = sizeof(k2);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLKEM_PRIVATE_VALUE, k1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_get(ok_key, OSSL_PKEY_PARAM_PRIV_KEY,
+					  k2, &len2)) ||
+	    !ADBG_EXPECT_BUFFER(c, k2, len2, k1, len1))
+		goto out;
+	len1 = sizeof(k1);
+	len2 = sizeof(k2);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLKEM_PUBLIC_VALUE, k1, &len1)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_get(ok_key, OSSL_PKEY_PARAM_PUB_KEY,
+					  k2, &len2)) ||
+	    !ADBG_EXPECT_BUFFER(c, k2, len2, k1, len1))
+		goto out;
+	ek_len = len1;
+
+	/* OpenSSL encapsulates, the TEE decapsulates */
+	ctx = EVP_PKEY_CTX_new_from_pkey(NULL, ok_key, NULL);
+	ct_len = sizeof(ct);
+	ss_len = sizeof(ss1);
+	if (!ADBG_EXPECT_NOT_NULL(c, ctx) ||
+	    !ADBG_EXPECT_COMPARE_SIGNED(c,
+		EVP_PKEY_encapsulate_init(ctx, NULL), >, 0) ||
+	    !ADBG_EXPECT_COMPARE_SIGNED(c,
+		EVP_PKEY_encapsulate(ctx, ct, &ct_len, ss1, &ss_len), >, 0))
+		goto out;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_kem(c, s, TEE_MODE_DECAPSULATE, ps, key,
+			  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss2)))
+		ADBG_EXPECT_BUFFER(c, ss1, ss_len, ss2, sizeof(ss2));
+
+	/* The TEE encapsulates to the public key, OpenSSL decapsulates */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_import(c, s, ps, NULL, 0, k1, ek_len, &pub)))
+		goto out;
+	ct_len = sizeof(ct);
+	ss_len = sizeof(ss2);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_kem(c, s, TEE_MODE_ENCAPSULATE, ps, pub,
+			  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss1)) &&
+	    ADBG_EXPECT_COMPARE_SIGNED(c,
+		EVP_PKEY_decapsulate_init(ctx, NULL), >, 0) &&
+	    ADBG_EXPECT_COMPARE_SIGNED(c,
+		EVP_PKEY_decapsulate(ctx, ss2, &ss_len, ct, ct_len), >, 0))
+		ADBG_EXPECT_BUFFER(c, ss1, sizeof(ss1), ss2, ss_len);
+out:
+	if (pub != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, pub);
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(ok_key);
+	ERR_clear_error();
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4024(ADBG_Case_t *c)
+{
+	static const uint32_t mldsa_ps[] = { 44, 65, 87 };
+	static const uint32_t mlkem_ps[] = { 512, 768, 1024 };
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	unsigned int it = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLDSA,
+					    TEE_CRYPTO_ELEMENT_NONE) ||
+	    !ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLKEM,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("ML-DSA or ML-KEM not supported: skip subcase");
+		goto out;
+	}
+
+	for (n = 0; n < ARRAY_SIZE(mldsa_ps); n++)
+		for (it = 0; it < XTEST_4024_ITERATIONS; it++)
+			xtest_tee_test_4024_mldsa(c, &session, mldsa_ps[n], it);
+	for (n = 0; n < ARRAY_SIZE(mlkem_ps); n++)
+		for (it = 0; it < XTEST_4024_ITERATIONS; it++)
+			xtest_tee_test_4024_mlkem(c, &session, mlkem_ps[n], it);
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4024, xtest_tee_test_4024,
+		 "Cross-check TEE ML-DSA and ML-KEM against OpenSSL");
+#endif /* OPENSSL_VERSION_NUMBER >= 0x30500000L */
+#endif /* OPENSSL_FOUND && TEE_ALG_MLDSA && TEE_ALG_MLKEM */
+
 /*
  * GP TEE Internal Core API v1.4 Panic masking and _PS functions
  */
