@@ -775,6 +775,86 @@ TEE_Result ta_entry_decapsulate_key(uint32_t param_type __unused,
 }
 #endif
 
+#define PERSISTENT_OBJECT_FLAGS	(TEE_DATA_FLAG_ACCESS_READ | \
+				 TEE_DATA_FLAG_ACCESS_WRITE_META)
+
+/* Object IDs must be in TA private memory, not in the shared parameters */
+static TEE_Result copy_object_id(const TEE_Param *p,
+				 uint8_t id[TEE_OBJECT_ID_MAX_LEN],
+				 size_t *id_len)
+{
+	if (p->memref.size > TEE_OBJECT_ID_MAX_LEN)
+		return TEE_ERROR_BAD_PARAMETERS;
+	TEE_MemMove(id, p->memref.buffer, p->memref.size);
+	*id_len = p->memref.size;
+	return TEE_SUCCESS;
+}
+
+TEE_Result ta_entry_create_persistent_object(uint32_t param_type,
+					     TEE_Param params[4])
+{
+	TEE_ObjectHandle attrs = obj_handle_lookup(params[0].value.a);
+	uint8_t id[TEE_OBJECT_ID_MAX_LEN] = { };
+	TEE_ObjectHandle o = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	size_t id_len = 0;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_VALUE_OUTPUT, TEE_PARAM_TYPE_NONE));
+
+	res = copy_object_id(params + 1, id, &id_len);
+	if (res != TEE_SUCCESS)
+		return res;
+
+	res = TEE_CreatePersistentObject(params[0].value.b, id, id_len,
+					 PERSISTENT_OBJECT_FLAGS |
+					 TEE_DATA_FLAG_OVERWRITE, attrs, NULL,
+					 0, &o);
+	if (res == TEE_SUCCESS)
+		params[2].value.a = obj_handle_get(o);
+	return res;
+}
+
+TEE_Result ta_entry_open_persistent_object(uint32_t param_type,
+					   TEE_Param params[4])
+{
+	uint8_t id[TEE_OBJECT_ID_MAX_LEN] = { };
+	TEE_ObjectHandle o = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	size_t id_len = 0;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_VALUE_OUTPUT, TEE_PARAM_TYPE_NONE));
+
+	res = copy_object_id(params + 1, id, &id_len);
+	if (res != TEE_SUCCESS)
+		return res;
+
+	res = TEE_OpenPersistentObject(params[0].value.a, id, id_len,
+				       PERSISTENT_OBJECT_FLAGS, &o);
+	if (res == TEE_SUCCESS)
+		params[2].value.a = obj_handle_get(o);
+	return res;
+}
+
+TEE_Result ta_entry_close_object(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_ObjectHandle o = obj_handle_put(params[0].value.a);
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE));
+
+	if (params[0].value.b)
+		return TEE_CloseAndDeletePersistentObject1(o);
+	TEE_CloseObject(o);
+	return TEE_SUCCESS;
+}
+
 TEE_Result ta_entry_mask_panics(uint32_t param_type, TEE_Param params[4])
 {
 	TEE_Result res = TEE_ERROR_GENERIC;

@@ -205,6 +205,15 @@ TEE_Result TA_InvokeCommandEntryPoint(void *pSessionContext,
 	case TA_CRYPT_CMD_DECAPSULATE_KEY:
 		return ta_entry_decapsulate_key(nParamTypes, pParams);
 
+	case TA_CRYPT_CMD_CREATE_PERSISTENT_OBJECT:
+		return ta_entry_create_persistent_object(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT:
+		return ta_entry_open_persistent_object(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_CLOSE_OBJECT:
+		return ta_entry_close_object(nParamTypes, pParams);
+
 	case TA_CRYPT_CMD_RANDOM_NUMBER_GENERATE:
 		return ta_entry_random_number_generate(nParamTypes, pParams);
 

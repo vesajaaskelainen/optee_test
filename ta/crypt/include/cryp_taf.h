@@ -86,6 +86,11 @@ TEE_Result ta_entry_asymmetric_verify_digest(uint32_t param_type,
 TEE_Result ta_entry_derive_key(uint32_t param_type, TEE_Param params[4]);
 TEE_Result ta_entry_encapsulate_key(uint32_t param_type, TEE_Param params[4]);
 TEE_Result ta_entry_decapsulate_key(uint32_t param_type, TEE_Param params[4]);
+TEE_Result ta_entry_create_persistent_object(uint32_t param_type,
+					     TEE_Param params[4]);
+TEE_Result ta_entry_open_persistent_object(uint32_t param_type,
+					   TEE_Param params[4]);
+TEE_Result ta_entry_close_object(uint32_t param_type, TEE_Param params[4]);
 
 TEE_Result ta_entry_mask_panics(uint32_t param_type, TEE_Param params[4]);
 TEE_Result ta_entry_cipher_init_ps(uint32_t param_type, TEE_Param params[4]);
