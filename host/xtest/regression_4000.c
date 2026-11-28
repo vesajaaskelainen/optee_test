@@ -8206,7 +8206,7 @@ out:
 ADBG_CASE_DEFINE(regression, 4021, xtest_tee_test_4021,
 		 "TEE_CopyObjectAttributes1() intersects object usage");
 
-#ifdef TEE_ALG_MLDSA
+#if defined(TEE_ALG_MLDSA) || defined(TEE_ALG_MLKEM)
 #include <regression_4000_pqc_data.h>
 
 static bool sha256_matches(ADBG_Case_t *c, TEEC_Session *s, const void *buf,
@@ -8229,7 +8229,9 @@ static bool sha256_matches(ADBG_Case_t *c, TEEC_Session *s, const void *buf,
 	ta_crypt_cmd_free_operation(c, s, op);
 	return ret;
 }
+#endif
 
+#ifdef TEE_ALG_MLDSA
 /* Import an ML-DSA key; a NULL priv gives a public key object */
 static TEEC_Result mldsa_import(ADBG_Case_t *c, TEEC_Session *s, uint32_t ps,
 				const void *priv, size_t priv_len,
@@ -8624,6 +8626,435 @@ out:
 ADBG_CASE_DEFINE(regression, 4022, xtest_tee_test_4022,
 		 "Test TEE Internal API ML-DSA (FIPS 204)");
 #endif /* TEE_ALG_MLDSA */
+
+#ifdef TEE_ALG_MLKEM
+static TEEC_Result ta_crypt_cmd_kem(ADBG_Case_t *c, TEEC_Session *s,
+				    uint32_t cmd, TEE_OperationHandle oph,
+				    TEE_ObjectHandle session_key,
+				    uint32_t key_size, void *ct,
+				    size_t *ct_len)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	uint32_t ret_orig = 0;
+	uint8_t *buf = NULL;
+	size_t blen = 0;
+
+	res = pack_attrs(NULL, 0, &buf, &blen);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
+		return res;
+
+	assert((uintptr_t)oph <= UINT32_MAX);
+	assert((uintptr_t)session_key <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+	op.params[0].value.b = (uint32_t)(uintptr_t)session_key;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = blen;
+	op.params[2].tmpref.buffer = ct;
+	op.params[2].tmpref.size = *ct_len;
+	op.params[3].value.a = key_size;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 cmd == TA_CRYPT_CMD_ENCAPSULATE_KEY ?
+					 TEEC_MEMREF_TEMP_OUTPUT :
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_VALUE_INPUT);
+
+	res = TEEC_InvokeCommand(s, cmd, &op, &ret_orig);
+	if (res != TEEC_SUCCESS)
+		(void)ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TRUSTED_APP,
+						    ret_orig);
+	/* On a short buffer the size is the one needed */
+	if (cmd == TA_CRYPT_CMD_ENCAPSULATE_KEY &&
+	    (res == TEEC_SUCCESS || res == TEEC_ERROR_SHORT_BUFFER))
+		*ct_len = op.params[2].tmpref.size;
+
+	free(buf);
+	return res;
+}
+
+/*
+ * Encapsulate or decapsulate (according to mode) with key into a new
+ * 256-bit session key of type sk_type, and return the shared secret.
+ */
+static TEEC_Result mlkem_kem(ADBG_Case_t *c, TEEC_Session *s, uint32_t mode,
+			     uint32_t ps, TEE_ObjectHandle key,
+			     uint32_t sk_type, void *ct, size_t *ct_len,
+			     uint8_t ss[32])
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle sk = TEE_HANDLE_NULL;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	size_t ss_len = 32;
+
+	res = ta_crypt_cmd_allocate_operation(c, s, &op, TEE_ALG_MLKEM, mode,
+					      ps);
+	if (res)
+		return res;
+	res = ta_crypt_cmd_set_operation_key(c, s, op, key);
+	if (res)
+		goto out;
+	res = ta_crypt_cmd_allocate_transient_object(c, s, sk_type, 256, &sk);
+	if (res)
+		goto out;
+	res = ta_crypt_cmd_kem(c, s, mode == TEE_MODE_ENCAPSULATE ?
+			       TA_CRYPT_CMD_ENCAPSULATE_KEY :
+			       TA_CRYPT_CMD_DECAPSULATE_KEY, op, sk, 256, ct,
+			       ct_len);
+	if (!res) {
+		res = ta_crypt_cmd_get_object_buffer_attribute(c, s, sk,
+				TEE_ATTR_SECRET_VALUE, ss, &ss_len);
+		if (!res && ss_len != 32)
+			res = TEEC_ERROR_GENERIC;
+	}
+out:
+	if (sk != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, sk);
+	ta_crypt_cmd_free_operation(c, s, op);
+	return res;
+}
+
+/*
+ * Import an ML-KEM key; a NULL dk gives a public key object, a NULL ek a key
+ * pair with the ek embedded in dk
+ */
+static TEEC_Result mlkem_import(ADBG_Case_t *c, TEEC_Session *s, uint32_t ps,
+				const void *dk, size_t dk_len,
+				const void *ek, size_t ek_len,
+				TEE_ObjectHandle *key)
+{
+	TEE_Attribute attrs[3] = { };
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	size_t n = 0;
+
+	res = ta_crypt_cmd_allocate_transient_object(c, s,
+			dk ? TEE_TYPE_MLKEM_KEYPAIR : TEE_TYPE_MLKEM_PUBLIC_KEY,
+			ps, key);
+	if (res)
+		return res;
+	if (dk) {
+		xtest_add_attr_value(&n, attrs, TEE_ATTR_MLKEM_IS_SEED, 0, 0);
+		xtest_add_attr(&n, attrs, TEE_ATTR_MLKEM_PRIVATE_VALUE, dk,
+			       dk_len);
+	}
+	if (ek)
+		xtest_add_attr(&n, attrs, TEE_ATTR_MLKEM_PUBLIC_VALUE, ek,
+			       ek_len);
+	res = ta_crypt_cmd_populate_transient_object(c, s, *key, attrs, n);
+	if (res) {
+		ta_crypt_cmd_free_transient_object(c, s, *key);
+		*key = TEE_HANDLE_NULL;
+	}
+	return res;
+}
+
+static void xtest_tee_test_4023_vectors(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static uint8_t buf[3168];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	uint8_t ss[32] = { };
+	size_t len = 0;
+	size_t n = 0;
+	size_t m = 0;
+	uint32_t a = 0;
+	uint32_t b = 0;
+
+	for (n = 0; n < ARRAY_SIZE(mlkem_keygen_vectors); n++) {
+		const struct xtest_mlkem_keygen_vector *v =
+			mlkem_keygen_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%u key from seed, vector %zu",
+				     v->ps, n);
+		m = 0;
+		xtest_add_attr_value(&m, attrs, TEE_ATTR_MLKEM_IS_SEED, 1, 0);
+		xtest_add_attr(&m, attrs, TEE_ATTR_MLKEM_SEED, v->seed,
+			       v->seed_len);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLKEM_KEYPAIR, v->ps, &key)))
+			goto next_keygen;
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_populate_transient_object(c, s, key,
+							       attrs, m)))
+			goto next_keygen;
+
+		len = sizeof(buf);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLKEM_PUBLIC_VALUE, buf, &len)))
+			sha256_matches(c, s, buf, len, v->ek_sha256,
+				       v->ek_sha256_len);
+		len = sizeof(buf);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLKEM_PRIVATE_VALUE, buf, &len)))
+			sha256_matches(c, s, buf, len, v->dk_sha256,
+				       v->dk_sha256_len);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_value_attribute(c, s, key,
+				TEE_ATTR_MLKEM_IS_SEED, &a, &b)))
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==, 1);
+next_keygen:
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	for (n = 0; n < ARRAY_SIZE(mlkem_decaps_vectors); n++) {
+		const struct xtest_mlkem_decaps_vector *v =
+			mlkem_decaps_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%u decapsulation, vector %zu",
+				     v->ps, n);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_import(c, s, v->ps, v->dk, v->dk_len, v->ek,
+				     v->ek_len, &key))) {
+			len = v->ct_len;
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				mlkem_kem(c, s, TEE_MODE_DECAPSULATE, v->ps,
+					  key, TEE_TYPE_GENERIC_SECRET,
+					  (void *)v->ct, &len, ss)))
+				ADBG_EXPECT_BUFFER(c, v->ss, v->ss_len, ss,
+						   sizeof(ss));
+			ta_crypt_cmd_free_transient_object(c, s, key);
+			key = TEE_HANDLE_NULL;
+		}
+
+		/* Without ek, the one embedded in dk is used */
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_import(c, s, v->ps, v->dk, v->dk_len, NULL, 0,
+				     &key))) {
+			len = sizeof(buf);
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_get_object_buffer_attribute(c, s,
+					key, TEE_ATTR_MLKEM_PUBLIC_VALUE, buf,
+					&len)))
+				ADBG_EXPECT_BUFFER(c, v->ek, v->ek_len, buf,
+						   len);
+			len = v->ct_len;
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				mlkem_kem(c, s, TEE_MODE_DECAPSULATE, v->ps,
+					  key, TEE_TYPE_GENERIC_SECRET,
+					  (void *)v->ct, &len, ss)))
+				ADBG_EXPECT_BUFFER(c, v->ss, v->ss_len, ss,
+						   sizeof(ss));
+			ta_crypt_cmd_free_transient_object(c, s, key);
+			key = TEE_HANDLE_NULL;
+		}
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	for (n = 0; n < ARRAY_SIZE(mlkem_check_vectors); n++) {
+		const struct xtest_mlkem_check_vector *v =
+			mlkem_check_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%u invalid %s, vector %zu",
+				     v->ps, v->dk ? "key pair" : "public key",
+				     n);
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_BAD_PARAMETERS,
+			mlkem_import(c, s, v->ps, v->dk, v->dk_len, v->ek,
+				     v->ek_len, &key));
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+static void xtest_tee_test_4023_generated(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint32_t ps_list[] = { 512, 768, 1024 };
+	static uint8_t ek[1568];
+	static uint8_t ct[1568];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle pub = TEE_HANDLE_NULL;
+	uint8_t ss1[32] = { };
+	uint8_t ss2[32] = { };
+	size_t ek_len = 0;
+	size_t ct_len = 0;
+	size_t len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(ps_list); n++) {
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%u generated key", ps_list[n]);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLKEM_KEYPAIR, ps_list[n], &key)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, ps_list[n], NULL,
+						  0)))
+			goto next;
+
+		/* The public key travels as its encapsulation key */
+		ek_len = sizeof(ek);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLKEM_PUBLIC_VALUE, ek, &ek_len)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_import(c, s, ps_list[n], NULL, 0, ek, ek_len,
+				     &pub)))
+			goto next;
+
+		/* Too small a buffer reports the size needed */
+		ct_len = 16;
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+			mlkem_kem(c, s, TEE_MODE_ENCAPSULATE, ps_list[n], pub,
+				  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss1));
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==,
+					     ps_list[n] == 512 ? 768 :
+					     ps_list[n] == 768 ? 1088 : 1568);
+
+		ct_len = sizeof(ct);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_kem(c, s, TEE_MODE_ENCAPSULATE, ps_list[n], pub,
+				  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss1)))
+			goto next;
+		/* Any secret key type of 256 bits can receive the key */
+		len = ct_len;
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_kem(c, s, TEE_MODE_DECAPSULATE, ps_list[n], key,
+				  TEE_TYPE_AES, ct, &len, ss2)))
+			ADBG_EXPECT_BUFFER(c, ss1, sizeof(ss1), ss2,
+					   sizeof(ss2));
+
+		/* Implicit rejection: a tampered ciphertext gives another key */
+		ct[ct_len / 2] ^= 1;
+		len = ct_len;
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mlkem_kem(c, s, TEE_MODE_DECAPSULATE, ps_list[n], key,
+				  TEE_TYPE_GENERIC_SECRET, ct, &len, ss2)))
+			ADBG_EXPECT_TRUE(c, memcmp(ss1, ss2, sizeof(ss1)) != 0);
+
+		len = ct_len - 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_CIPHERTEXT_INVALID,
+			mlkem_kem(c, s, TEE_MODE_DECAPSULATE, ps_list[n], key,
+				  TEE_TYPE_GENERIC_SECRET, ct, &len, ss2));
+next:
+		if (pub != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, pub);
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		pub = TEE_HANDLE_NULL;
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/*
+ * The seed and IS_SEED must agree, and GP v1.4 flags the ML-KEM seed and
+ * private value IDs as public: only an extractable key hands them out.
+ */
+static void xtest_tee_test_4023_attrs(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t seed[64] = { 1 };
+	static uint8_t dk[1632];
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key2 = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	TEE_Attribute both[2] = { };
+	size_t dk_len = sizeof(dk);
+	uint8_t buf[64] = { };
+	uint32_t ret_orig = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM key attributes");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLKEM_KEYPAIR, 512, &key)))
+		goto out;
+	xtest_add_attr_value(&n, attrs, TEE_ATTR_MLKEM_IS_SEED, 0, 0);
+	xtest_add_attr(&n, attrs, TEE_ATTR_MLKEM_SEED, seed, sizeof(seed));
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_BAD_PARAMETERS,
+		ta_crypt_cmd_populate_transient_object(c, s, key, attrs, n));
+	/* IS_SEED may be left out */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, key, attrs + 1,
+						       1)))
+		goto out;
+
+	/* The seed may come with dk, which must then be the derived one */
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_MLKEM_PRIVATE_VALUE, dk, &dk_len))) {
+		n = 0;
+		xtest_add_attr(&n, both, TEE_ATTR_MLKEM_SEED, seed,
+			       sizeof(seed));
+		xtest_add_attr(&n, both, TEE_ATTR_MLKEM_PRIVATE_VALUE, dk,
+			       dk_len);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLKEM_KEYPAIR, 512, &key2))) {
+			ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_populate_transient_object(c, s,
+					key2, both, n));
+			ta_crypt_cmd_free_transient_object(c, s, key2);
+		}
+		dk[0] ^= 1;
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLKEM_KEYPAIR, 512, &key2))) {
+			ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_BAD_PARAMETERS,
+				ta_crypt_cmd_populate_transient_object(c, s,
+					key2, both, n));
+			ta_crypt_cmd_free_transient_object(c, s, key2);
+		}
+	}
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_restrict_object_usage(c, s, key,
+						   TEE_USAGE_DECAPSULATE)))
+		goto out;
+	/* The TA panics on the refused attribute */
+	op.params[0].value.a = (uint32_t)(uintptr_t)key;
+	op.params[0].value.b = TEE_ATTR_MLKEM_SEED;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = sizeof(buf);
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_OUTPUT, TEEC_NONE,
+					 TEEC_NONE);
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+		TEEC_InvokeCommand(s, TA_CRYPT_CMD_GET_OBJECT_BUFFER_ATTRIBUTE,
+				   &op, &ret_orig));
+	ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE, ret_orig);
+	key = TEE_HANDLE_NULL;
+	TEEC_CloseSession(s);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
+					&ret_orig));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4023(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLKEM,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("ML-KEM not supported: skip subcase");
+		goto out;
+	}
+
+	xtest_tee_test_4023_vectors(c, &session);
+	xtest_tee_test_4023_generated(c, &session);
+	xtest_tee_test_4023_attrs(c, &session);
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4023, xtest_tee_test_4023,
+		 "Test TEE Internal API ML-KEM (FIPS 203)");
+#endif /* TEE_ALG_MLKEM */
 
 /*
  * GP TEE Internal Core API v1.4 Panic masking and _PS functions
