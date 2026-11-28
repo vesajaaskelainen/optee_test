@@ -699,6 +699,31 @@
 #define TA_CRYPT_CMD_DECAPSULATE_KEY		88
 
 /*
+ * TEE_CreatePersistentObject() from the attributes of an object, replacing
+ * an existing object of the same ID.
+ * in		params[0].value.a = object to take the attributes from
+ * in		params[0].value.b = storage ID
+ * in		params[1].memref = object ID
+ * out		params[2].value.a = persistent object
+ */
+#define TA_CRYPT_CMD_CREATE_PERSISTENT_OBJECT	89
+
+/*
+ * TEE_OpenPersistentObject()
+ * in		params[0].value.a = storage ID
+ * in		params[1].memref = object ID
+ * out		params[2].value.a = persistent object
+ */
+#define TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT	90
+
+/*
+ * TEE_CloseObject(), or TEE_CloseAndDeletePersistentObject1()
+ * in		params[0].value.a = object
+ * in		params[0].value.b = 1 to delete the persistent object
+ */
+#define TA_CRYPT_CMD_CLOSE_OBJECT		91
+
+/*
  * GP TEE Internal Core API v1.4 Panic masking (87 to 91 are used by
  * other commands)
  *
