@@ -679,6 +679,26 @@
 #define TA_CRYPT_CMD_GET_OBJECT_USAGE		86
 
 /*
+ * TEE_EncapsulateKey()
+ * in		params[0].value.a = operation
+ * in		params[0].value.b = session key object
+ * in		params[1].memref = packed attributes
+ * out		params[2].memref = encapsulated key
+ * in		params[3].value.a = session key size in bits
+ */
+#define TA_CRYPT_CMD_ENCAPSULATE_KEY		87
+
+/*
+ * TEE_DecapsulateKey()
+ * in		params[0].value.a = operation
+ * in		params[0].value.b = session key object
+ * in		params[1].memref = packed attributes
+ * in		params[2].memref = encapsulated key
+ * in		params[3].value.a = session key size in bits
+ */
+#define TA_CRYPT_CMD_DECAPSULATE_KEY		88
+
+/*
  * GP TEE Internal Core API v1.4 Panic masking (87 to 91 are used by
  * other commands)
  *

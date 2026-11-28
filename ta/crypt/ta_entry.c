@@ -199,6 +199,12 @@ TEE_Result TA_InvokeCommandEntryPoint(void *pSessionContext,
 	case TA_CRYPT_CMD_DERIVE_KEY:
 		return ta_entry_derive_key(nParamTypes, pParams);
 
+	case TA_CRYPT_CMD_ENCAPSULATE_KEY:
+		return ta_entry_encapsulate_key(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_DECAPSULATE_KEY:
+		return ta_entry_decapsulate_key(nParamTypes, pParams);
+
 	case TA_CRYPT_CMD_RANDOM_NUMBER_GENERATE:
 		return ta_entry_random_number_generate(nParamTypes, pParams);
 
