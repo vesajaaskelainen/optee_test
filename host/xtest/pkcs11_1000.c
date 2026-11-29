@@ -12354,6 +12354,763 @@ ADBG_CASE_DEFINE(pkcs11, 1035, xtest_pkcs11_test_1035,
 		 "PKCS11: ML-DSA signatures");
 #endif /* CKM_ML_DSA */
 
+#ifdef CKM_ML_KEM
+#include <regression_4000_pqc_data.h>
+
+#define MLKEM_SEED_LEN		64
+#define MLKEM_SS_LEN		32
+#define MLKEM_EK_MAX		1568
+#define MLKEM_DK_MAX		3168
+#define MLKEM_CT_MAX		1568
+
+struct mlkem_set {
+	CK_ML_KEM_PARAMETER_SET_TYPE ps;
+	uint32_t n;
+	size_t ek_len;
+	size_t dk_len;
+	size_t ct_len;
+};
+
+static const struct mlkem_set mlkem_sets[] = {
+	{ CKP_ML_KEM_512, 512, 800, 1632, 768 },
+	{ CKP_ML_KEM_768, 768, 1184, 2400, 1088 },
+	{ CKP_ML_KEM_1024, 1024, 1568, 3168, 1568 },
+};
+
+static const struct mlkem_set *mlkem_set_of(uint32_t n)
+{
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mlkem_sets); i++)
+		if (mlkem_sets[i].n == n)
+			return mlkem_sets + i;
+	return NULL;
+}
+
+static CK_RV mlkem_get_attr(CK_SESSION_HANDLE session, CK_OBJECT_HANDLE obj,
+			    CK_ATTRIBUTE_TYPE type, void *buf, CK_ULONG *len)
+{
+	CK_ATTRIBUTE attr = { type, buf, *len };
+	CK_RV rv = C_GetAttributeValue(session, obj, &attr, 1);
+
+	*len = attr.ulValueLen;
+	return rv;
+}
+
+static CK_RV mlkem_import_pub(CK_SESSION_HANDLE session,
+			      CK_ML_KEM_PARAMETER_SET_TYPE ps, const void *ek,
+			      size_t ek_len, CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PUBLIC_KEY },
+			sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_ML_KEM },
+			sizeof(CK_KEY_TYPE) },
+		{ CKA_ENCAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_VALUE, (void *)ek, ek_len },
+	};
+
+	return C_CreateObject(session, attrs, ARRAY_SIZE(attrs) - !ek, key);
+}
+
+/* The seed (CKA_SEED), the decapsulation key (CKA_VALUE) or both */
+static CK_RV mlkem_import_priv(CK_SESSION_HANDLE session,
+			       CK_ML_KEM_PARAMETER_SET_TYPE ps,
+			       const void *seed, size_t seed_len,
+			       const void *dk, size_t dk_len,
+			       CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE attrs[6] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PRIVATE_KEY },
+			sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_ML_KEM },
+			sizeof(CK_KEY_TYPE) },
+		{ CKA_DECAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ULONG n = 4;
+
+	if (seed)
+		attrs[n++] = (CK_ATTRIBUTE) { CKA_SEED, (void *)seed, seed_len };
+	if (dk)
+		attrs[n++] = (CK_ATTRIBUTE) { CKA_VALUE, (void *)dk, dk_len };
+
+	return C_CreateObject(session, attrs, n, key);
+}
+
+static CK_RV mlkem_generate(CK_SESSION_HANDLE session,
+			    CK_ML_KEM_PARAMETER_SET_TYPE ps, bool sensitive,
+			    CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv)
+{
+	CK_MECHANISM mecha = { CKM_ML_KEM_KEY_PAIR_GEN, NULL, 0 };
+	CK_BBOOL sens = sensitive ? CK_TRUE : CK_FALSE;
+	CK_BBOOL extr = sensitive ? CK_FALSE : CK_TRUE;
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_ENCAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_DECAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &sens, sizeof(sens) },
+		{ CKA_EXTRACTABLE, &extr, sizeof(extr) },
+	};
+
+	return C_GenerateKeyPair(session, &mecha, pub_attrs,
+				 ARRAY_SIZE(pub_attrs), priv_attrs,
+				 ARRAY_SIZE(priv_attrs), pub, priv);
+}
+
+/*
+ * The template of the shared secret key: an extractable generic secret
+ * unless @type says otherwise. CKA_EXTRACTABLE is left to its default,
+ * CK_TRUE for these functions.
+ */
+#define MLKEM_SECRET_TEMPLATE(_type)					\
+	{								\
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_SECRET_KEY },	\
+			sizeof(CK_OBJECT_CLASS) },			\
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { _type },		\
+			sizeof(CK_KEY_TYPE) },				\
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE },		\
+			sizeof(CK_BBOOL) },				\
+		{ CKA_ENCRYPT, &(CK_BBOOL) { CK_TRUE },			\
+			sizeof(CK_BBOOL) },				\
+		{ CKA_DECRYPT, &(CK_BBOOL) { CK_TRUE },			\
+			sizeof(CK_BBOOL) },				\
+	}
+
+static CK_RV mlkem_encaps(CK_SESSION_HANDLE session, CK_OBJECT_HANDLE pub,
+			  CK_ATTRIBUTE *attrs, CK_ULONG count, uint8_t *ct,
+			  CK_ULONG *ct_len, CK_OBJECT_HANDLE *key)
+{
+	CK_MECHANISM mecha = { CKM_ML_KEM, NULL, 0 };
+
+	return C_EncapsulateKey(session, &mecha, pub, attrs, count, ct, ct_len,
+				key);
+}
+
+static CK_RV mlkem_decaps(CK_SESSION_HANDLE session, CK_OBJECT_HANDLE priv,
+			  CK_ATTRIBUTE *attrs, CK_ULONG count,
+			  const uint8_t *ct, CK_ULONG ct_len,
+			  CK_OBJECT_HANDLE *key)
+{
+	CK_MECHANISM mecha = { CKM_ML_KEM, NULL, 0 };
+
+	return C_DecapsulateKey(session, &mecha, priv, attrs, count,
+				(CK_BYTE_PTR)ct, ct_len, key);
+}
+
+/* Read the value of a shared secret key and destroy the key */
+static bool mlkem_take_secret(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			      CK_OBJECT_HANDLE key, uint8_t ss[MLKEM_SS_LEN])
+{
+	CK_ULONG len = MLKEM_SS_LEN;
+	CK_RV rv = mlkem_get_attr(session, key, CKA_VALUE, ss, &len);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	return ADBG_EXPECT_CK_OK(c, rv) &&
+	       ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, MLKEM_SS_LEN);
+}
+
+static void test_mlkem_mechanism_info(ADBG_Case_t *c, CK_SLOT_ID slot)
+{
+	CK_MECHANISM_INFO info = { };
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot,
+						     CKM_ML_KEM_KEY_PAIR_GEN,
+						     &info)))
+		return;
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 800);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 1568);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ~CKF_HW, ==,
+				     CKF_GENERATE_KEY_PAIR);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_ML_KEM, &info)))
+		return;
+	/* PKCS#11 v3.2: the sizes of the public keys in bytes */
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 800);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 1568);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ~CKF_HW, ==,
+				     CKF_ENCAPSULATE | CKF_DECAPSULATE);
+}
+
+/*
+ * NIST ACVP vectors: decapsulation with known expanded keys, and keys that
+ * fail the checks of FIPS 203 sections 7.2 and 7.3
+ */
+static void test_mlkem_vectors(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_ATTRIBUTE secret[] = MLKEM_SECRET_TEMPLATE(CKK_GENERIC_SECRET);
+	const struct xtest_mlkem_decaps_vector *v = NULL;
+	const struct xtest_mlkem_check_vector *k = NULL;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	const struct mlkem_set *set = NULL;
+	static uint8_t ct[MLKEM_CT_MAX];
+	uint8_t ss[MLKEM_SS_LEN] = { };
+	uint8_t ss2[MLKEM_SS_LEN] = { };
+	CK_ULONG ct_len = 0;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mlkem_decaps_vectors); i++) {
+		v = mlkem_decaps_vectors + i;
+		set = mlkem_set_of(v->ps);
+		if (!ADBG_EXPECT_NOT_NULL(c, set))
+			return;
+
+		if (!ADBG_EXPECT_CK_OK(c, mlkem_import_priv(session, set->ps,
+							    NULL, 0, v->dk,
+							    v->dk_len, &priv)))
+			return;
+		if (!ADBG_EXPECT_CK_OK(c, mlkem_import_pub(session, set->ps,
+							   v->ek, v->ek_len,
+							   &pub)))
+			goto out;
+
+		if (!ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, priv, secret,
+						       ARRAY_SIZE(secret),
+						       v->ct, v->ct_len,
+						       &key)) ||
+		    !mlkem_take_secret(c, session, key, ss) ||
+		    !ADBG_EXPECT_BUFFER(c, v->ss, v->ss_len, ss, sizeof(ss)))
+			goto out;
+
+		/* A round trip with the public key of the vector */
+		ct_len = sizeof(ct);
+		if (!ADBG_EXPECT_CK_OK(c, mlkem_encaps(session, pub, secret,
+						       ARRAY_SIZE(secret), ct,
+						       &ct_len, &key)) ||
+		    !mlkem_take_secret(c, session, key, ss) ||
+		    !ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, priv, secret,
+						       ARRAY_SIZE(secret), ct,
+						       ct_len, &key)) ||
+		    !mlkem_take_secret(c, session, key, ss2) ||
+		    !ADBG_EXPECT_BUFFER(c, ss, sizeof(ss), ss2, sizeof(ss2)))
+			goto out;
+
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+		pub = CK_INVALID_HANDLE;
+		priv = CK_INVALID_HANDLE;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(mlkem_check_vectors); i++) {
+		k = mlkem_check_vectors + i;
+		set = mlkem_set_of(k->ps);
+		if (!ADBG_EXPECT_NOT_NULL(c, set))
+			return;
+
+		if (k->dk)
+			ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+					      mlkem_import_priv(session,
+								set->ps, NULL,
+								0, k->dk,
+								k->dk_len,
+								&key));
+		else
+			ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+					      mlkem_import_pub(session,
+							       set->ps, k->ek,
+							       k->ek_len,
+							       &key));
+	}
+	return;
+out:
+	if (pub != CK_INVALID_HANDLE)
+		C_DestroyObject(session, pub);
+	C_DestroyObject(session, priv);
+}
+
+static void test_mlkem_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				 const struct mlkem_set *set)
+{
+	CK_ATTRIBUTE secret[] = MLKEM_SECRET_TEMPLATE(CKK_GENERIC_SECRET);
+	CK_ATTRIBUTE aes[] = MLKEM_SECRET_TEMPLATE(CKK_AES);
+	CK_MECHANISM ecb = { CKM_AES_ECB, NULL, 0 };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key2 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE imp[3] = { };
+	CK_OBJECT_HANDLE bad = CK_INVALID_HANDLE;
+	CK_ML_KEM_PARAMETER_SET_TYPE ps = 0;
+	static uint8_t ct[MLKEM_CT_MAX + 1];
+	static uint8_t ek[MLKEM_EK_MAX];
+	static uint8_t dk[MLKEM_DK_MAX];
+	uint8_t seed[MLKEM_SEED_LEN + 1] = { };
+	uint8_t ss[MLKEM_SS_LEN] = { };
+	uint8_t ss2[MLKEM_SS_LEN] = { };
+	uint8_t block[16] = "ML-KEM AES test";
+	uint8_t enc[16] = { };
+	uint8_t dec[16] = { };
+	CK_BBOOL bval = CK_FALSE;
+	CK_KEY_TYPE type = 0;
+	CK_ULONG value_len = 0;
+	CK_ULONG ct_len = 0;
+	CK_ULONG len = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_generate(session, set->ps, false,
+						 &pub, &priv)))
+		return;
+
+	/* Attributes of the generated keys */
+	len = sizeof(ps);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, priv,
+						 CKA_PARAMETER_SET, &ps,
+						 &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ps, ==, set->ps))
+		goto out;
+	len = sizeof(ek);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, pub, CKA_VALUE, ek,
+						 &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, set->ek_len))
+		goto out;
+	len = sizeof(dk);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, priv, CKA_VALUE, dk,
+						 &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, set->dk_len))
+		goto out;
+	len = sizeof(seed);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, priv, CKA_SEED, seed,
+						 &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, MLKEM_SEED_LEN))
+		goto out;
+
+	/* The ciphertext size: asked for, then a buffer too small */
+	ct_len = 0;
+	key = CK_INVALID_HANDLE;
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_encaps(session, pub, secret,
+					       ARRAY_SIZE(secret), NULL,
+					       &ct_len, &key)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==, set->ct_len) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, key, ==, CK_INVALID_HANDLE))
+		goto out;
+	ct_len = set->ct_len - 1;
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_BUFFER_TOO_SMALL,
+				   mlkem_encaps(session, pub, secret,
+						ARRAY_SIZE(secret), ct,
+						&ct_len, &key)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==, set->ct_len) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, key, ==, CK_INVALID_HANDLE))
+		goto out;
+
+	/* Encapsulate and decapsulate an AES key, and use both sides */
+	ct_len = sizeof(ct);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_encaps(session, pub, aes,
+					       ARRAY_SIZE(aes), ct, &ct_len,
+					       &key)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==, set->ct_len) ||
+	    !ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, priv, aes,
+					       ARRAY_SIZE(aes), ct, ct_len,
+					       &key2)))
+		goto out;
+
+	/* The new key, PKCS#11 v3.2 section 5.18.8 */
+	len = sizeof(bval);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key, CKA_LOCAL, &bval,
+					    &len));
+	ADBG_EXPECT_TRUE(c, !bval);
+	len = sizeof(bval);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key2,
+					    CKA_ALWAYS_SENSITIVE, &bval,
+					    &len));
+	ADBG_EXPECT_TRUE(c, !bval);
+	len = sizeof(bval);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key,
+					    CKA_NEVER_EXTRACTABLE, &bval,
+					    &len));
+	ADBG_EXPECT_TRUE(c, !bval);
+	len = sizeof(bval);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key2, CKA_EXTRACTABLE,
+					    &bval, &len));
+	ADBG_EXPECT_TRUE(c, bval);
+	len = sizeof(type);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key, CKA_KEY_TYPE, &type,
+					    &len));
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, type, ==, CKK_AES);
+	len = sizeof(value_len);
+	ADBG_EXPECT_CK_OK(c, mlkem_get_attr(session, key2, CKA_VALUE_LEN,
+					    &value_len, &len));
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, value_len, ==, MLKEM_SS_LEN);
+
+	len = sizeof(enc);
+	if (!ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &ecb, key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Encrypt(session, block, sizeof(block),
+					    enc, &len)))
+		goto out;
+	len = sizeof(dec);
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &ecb, key2)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Decrypt(session, enc, sizeof(enc), dec,
+					    &len)) ||
+	    !ADBG_EXPECT_BUFFER(c, block, sizeof(block), dec, len))
+		goto out;
+	if (!mlkem_take_secret(c, session, key, ss) ||
+	    !mlkem_take_secret(c, session, key2, ss2) ||
+	    !ADBG_EXPECT_BUFFER(c, ss, sizeof(ss), ss2, sizeof(ss2)))
+		goto out;
+	key = CK_INVALID_HANDLE;
+	key2 = CK_INVALID_HANDLE;
+
+	/* Implicit rejection: a changed ciphertext gives another secret */
+	ct[ct_len / 2] ^= 1;
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, priv, secret,
+					       ARRAY_SIZE(secret), ct, ct_len,
+					       &key)) ||
+	    !mlkem_take_secret(c, session, key, ss2) ||
+	    !ADBG_EXPECT_TRUE(c, memcmp(ss, ss2, sizeof(ss)) != 0))
+		goto out;
+	ct[ct_len / 2] ^= 1;
+	key = CK_INVALID_HANDLE;
+
+	/* A ciphertext of the wrong size */
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE,
+				   mlkem_decaps(session, priv, secret,
+						ARRAY_SIZE(secret), ct,
+						ct_len - 1, &key)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE,
+				   mlkem_decaps(session, priv, secret,
+						ARRAY_SIZE(secret), ct,
+						ct_len + 1, &key)))
+		goto out;
+
+	/*
+	 * The key imported from the seed, the decapsulation key or both
+	 * decapsulates to the same secret
+	 */
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_import_priv(session, set->ps, seed,
+						    MLKEM_SEED_LEN, NULL, 0,
+						    imp)) ||
+	    !ADBG_EXPECT_CK_OK(c, mlkem_import_priv(session, set->ps, NULL, 0,
+						    dk, set->dk_len,
+						    imp + 1)) ||
+	    !ADBG_EXPECT_CK_OK(c, mlkem_import_priv(session, set->ps, seed,
+						    MLKEM_SEED_LEN, dk,
+						    set->dk_len, imp + 2)))
+		goto out;
+	for (i = 0; i < ARRAY_SIZE(imp); i++) {
+		if (!ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, imp[i], secret,
+						       ARRAY_SIZE(secret), ct,
+						       ct_len, &key)) ||
+		    !mlkem_take_secret(c, session, key, ss2) ||
+		    !ADBG_EXPECT_BUFFER(c, ss, sizeof(ss), ss2, sizeof(ss2)))
+			goto out;
+		key = CK_INVALID_HANDLE;
+	}
+
+	/* A seed that does not match the decapsulation key */
+	seed[0] ^= 1;
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+				   mlkem_import_priv(session, set->ps, seed,
+						     MLKEM_SEED_LEN, dk,
+						     set->dk_len, &bad))) {
+		C_DestroyObject(session, bad);
+		goto out;
+	}
+
+	/* Keys of the wrong class for the function */
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+			      mlkem_encaps(session, priv, secret,
+					   ARRAY_SIZE(secret), ct, &ct_len,
+					   &key));
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+			      mlkem_decaps(session, pub, secret,
+					   ARRAY_SIZE(secret), ct, ct_len,
+					   &key));
+out:
+	if (key != CK_INVALID_HANDLE)
+		C_DestroyObject(session, key);
+	if (key2 != CK_INVALID_HANDLE)
+		C_DestroyObject(session, key2);
+	for (i = 0; i < ARRAY_SIZE(imp); i++)
+		if (imp[i])
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, imp[i]));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+/* Refused templates, keys and mechanism parameters, and sensitive keys */
+static void test_mlkem_invalid(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_ATTRIBUTE secret[] = MLKEM_SECRET_TEMPLATE(CKK_GENERIC_SECRET);
+	const struct mlkem_set *set = mlkem_sets;
+	CK_ML_KEM_PARAMETER_SET_TYPE ps = set->ps;
+	CK_ML_KEM_PARAMETER_SET_TYPE bad_ps = 4;
+	CK_MECHANISM gen = { CKM_ML_KEM_KEY_PAIR_GEN, NULL, 0 };
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_ENCAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_DECAPSULATE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ATTRIBUTE short_secret[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_SECRET_KEY },
+			sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_AES },
+			sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE_LEN, &(CK_ULONG) { 16 }, sizeof(CK_ULONG) },
+	};
+	CK_ATTRIBUTE not_secret[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_DATA },
+			sizeof(CK_OBJECT_CLASS) },
+	};
+	CK_MECHANISM with_param = { CKM_ML_KEM, &ps, sizeof(ps) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	static uint8_t buf[MLKEM_DK_MAX];
+	static uint8_t ct[MLKEM_CT_MAX];
+	CK_ULONG ct_len = 0;
+	CK_ULONG len = 0;
+
+	/*
+	 * The parameter set: missing, unknown, or in the private key template
+	 * (PKCS#11 v3.2 table 13 footnote 4)
+	 */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 1,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &bad_ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 2, &pub, &priv));
+
+	/* Imported keys: missing or wrong sized values */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      mlkem_import_pub(session, ps, NULL, 0, &obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mlkem_import_pub(session, ps, buf,
+					       set->ek_len - 1, &obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      mlkem_import_priv(session, ps, NULL, 0, NULL, 0,
+						&obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mlkem_import_priv(session, ps, buf,
+						MLKEM_SEED_LEN - 1, NULL, 0,
+						&obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mlkem_import_priv(session, ps, NULL, 0, buf,
+						set->dk_len + 1, &obj));
+
+	/* A sensitive key keeps its seed and decapsulation key */
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_generate(session, ps, true, &pub,
+						 &priv)))
+		return;
+	len = sizeof(buf);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_SENSITIVE,
+			      mlkem_get_attr(session, priv, CKA_SEED, buf,
+					     &len));
+	len = sizeof(buf);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_SENSITIVE,
+			      mlkem_get_attr(session, priv, CKA_VALUE, buf,
+					     &len));
+
+	/* The shared secret is a 32-byte secret key */
+	ct_len = sizeof(ct);
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      mlkem_encaps(session, pub, short_secret,
+					   ARRAY_SIZE(short_secret), ct,
+					   &ct_len, &key));
+	ct_len = sizeof(ct);
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      mlkem_encaps(session, pub, not_secret,
+					   ARRAY_SIZE(not_secret), ct,
+					   &ct_len, &key));
+
+	/* CKM_ML_KEM has no parameters */
+	ct_len = sizeof(ct);
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncapsulateKey(session, &with_param, pub,
+					       secret, ARRAY_SIZE(secret), ct,
+					       &ct_len, &key));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+
+	/* Keys without CKA_ENCAPSULATE or CKA_DECAPSULATE */
+	pub_attrs[0].type = CKA_VERIFY;
+	priv_attrs[0].type = CKA_SIGN;
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen, pub_attrs,
+						    2, priv_attrs, 1, &pub,
+						    &priv)))
+		return;
+	ct_len = sizeof(ct);
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+			      mlkem_encaps(session, pub, secret,
+					   ARRAY_SIZE(secret), ct, &ct_len,
+					   &key));
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+			      mlkem_decaps(session, priv, secret,
+					   ARRAY_SIZE(secret), ct,
+					   set->ct_len, &key));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+#include <openssl/core_names.h>
+#include <openssl/err.h>
+#include <openssl/params.h>
+#include <openssl/rand.h>
+
+/*
+ * The token and OpenSSL (>= 3.5): a key from a random seed, imported in
+ * the token as the seed only. OpenSSL encapsulates to the key and the
+ * token decapsulates, and the other way round.
+ */
+static void test_mlkem_openssl(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       const struct mlkem_set *set)
+{
+	CK_ATTRIBUTE secret[] = MLKEM_SECRET_TEMPLATE(CKK_GENERIC_SECRET);
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	static uint8_t ct[MLKEM_CT_MAX];
+	static uint8_t ek[MLKEM_EK_MAX];
+	uint8_t seed[MLKEM_SEED_LEN] = { };
+	uint8_t ss[MLKEM_SS_LEN] = { };
+	uint8_t ossl_ss[MLKEM_SS_LEN] = { };
+	EVP_PKEY_CTX *kctx = NULL;
+	EVP_PKEY_CTX *ctx = NULL;
+	EVP_PKEY *pkey = NULL;
+	char alg[16] = { };
+	size_t ek_len = sizeof(ek);
+	size_t ossl_ct_len = 0;
+	size_t ossl_ss_len = 0;
+	CK_ULONG ct_len = 0;
+	OSSL_PARAM p[] = {
+		OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_KEM_SEED, seed,
+					sizeof(seed)),
+		OSSL_PARAM_END
+	};
+
+	snprintf(alg, sizeof(alg), "ML-KEM-%"PRIu32, set->n);
+	if (!ADBG_EXPECT_TRUE(c, RAND_bytes(seed, sizeof(seed)) == 1))
+		return;
+
+	kctx = EVP_PKEY_CTX_new_from_name(NULL, alg, NULL);
+	if (!ADBG_EXPECT_TRUE(c, kctx && EVP_PKEY_keygen_init(kctx) > 0 &&
+				 EVP_PKEY_CTX_set_params(kctx, p) > 0 &&
+				 EVP_PKEY_generate(kctx, &pkey) > 0) ||
+	    !ADBG_EXPECT_TRUE(c, EVP_PKEY_get_octet_string_param(pkey,
+					OSSL_PKEY_PARAM_PUB_KEY, ek,
+					sizeof(ek), &ek_len) > 0))
+		goto out;
+
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_import_priv(session, set->ps, seed,
+						    sizeof(seed), NULL, 0,
+						    &priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, mlkem_import_pub(session, set->ps, ek,
+						   ek_len, &pub)))
+		goto out;
+
+	/* OpenSSL encapsulates, the token decapsulates */
+	ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL);
+	ossl_ct_len = sizeof(ct);
+	ossl_ss_len = sizeof(ossl_ss);
+	if (!ADBG_EXPECT_TRUE(c, ctx &&
+				 EVP_PKEY_encapsulate_init(ctx, NULL) > 0 &&
+				 EVP_PKEY_encapsulate(ctx, ct, &ossl_ct_len,
+						      ossl_ss,
+						      &ossl_ss_len) > 0) ||
+	    !ADBG_EXPECT_CK_OK(c, mlkem_decaps(session, priv, secret,
+					       ARRAY_SIZE(secret), ct,
+					       ossl_ct_len, &key)) ||
+	    !mlkem_take_secret(c, session, key, ss) ||
+	    !ADBG_EXPECT_BUFFER(c, ossl_ss, ossl_ss_len, ss, sizeof(ss)))
+		goto out;
+
+	/* The token encapsulates, OpenSSL decapsulates */
+	ct_len = sizeof(ct);
+	ossl_ss_len = sizeof(ossl_ss);
+	if (!ADBG_EXPECT_CK_OK(c, mlkem_encaps(session, pub, secret,
+					       ARRAY_SIZE(secret), ct,
+					       &ct_len, &key)) ||
+	    !mlkem_take_secret(c, session, key, ss) ||
+	    !ADBG_EXPECT_TRUE(c, EVP_PKEY_decapsulate_init(ctx, NULL) > 0 &&
+				 EVP_PKEY_decapsulate(ctx, ossl_ss,
+						      &ossl_ss_len, ct,
+						      ct_len) > 0))
+		goto out;
+	ADBG_EXPECT_BUFFER(c, ossl_ss, ossl_ss_len, ss, sizeof(ss));
+out:
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	EVP_PKEY_CTX_free(ctx);
+	EVP_PKEY_free(pkey);
+	EVP_PKEY_CTX_free(kctx);
+	ERR_clear_error();
+}
+#endif /* OPENSSL_VERSION_NUMBER >= 0x30500000L */
+
+static void xtest_pkcs11_test_1036(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (C_GetMechanismInfo(slot, CKM_ML_KEM, &info) ==
+	    CKR_MECHANISM_INVALID) {
+		Do_ADBG_Log("CKM_ML_KEM not supported: skip test");
+		goto out_close_lib;
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM mechanism info");
+	test_mlkem_mechanism_info(c, slot);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM NIST ACVP vectors");
+	test_mlkem_vectors(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (i = 0; i < ARRAY_SIZE(mlkem_sets); i++) {
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%"PRIu32" generated keys",
+				     mlkem_sets[i].n);
+		test_mlkem_generated(c, session, mlkem_sets + i);
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM invalid templates and parameters");
+	test_mlkem_invalid(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+	for (i = 0; i < ARRAY_SIZE(mlkem_sets); i++) {
+		Do_ADBG_BeginSubCase(c, "ML-KEM-%"PRIu32" OpenSSL cross-check",
+				     mlkem_sets[i].n);
+		test_mlkem_openssl(c, session, mlkem_sets + i);
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+#endif
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1036, xtest_pkcs11_test_1036,
+		 "PKCS11: ML-KEM key encapsulation");
+#endif /* CKM_ML_KEM */
 
 /*
  * CKM_AES_CBC_PAD, AES-128 with the zero key and IV (cktest_aes128_key,
