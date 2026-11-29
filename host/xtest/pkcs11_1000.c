@@ -11462,6 +11462,899 @@ out_unsetenv:
 ADBG_CASE_DEFINE(pkcs11, 1034, xtest_pkcs11_test_1034,
 		 "PKCS11: Context authentication with ACL identity");
 
+#ifdef CKM_ML_DSA
+#include <regression_4000_pqc_data.h>
+
+#define MLDSA_SEED_LEN		32
+#define MLDSA_PK_MAX		2592
+#define MLDSA_SK_MAX		4896
+#define MLDSA_SIG_MAX		4627
+
+struct mldsa_set {
+	CK_ML_DSA_PARAMETER_SET_TYPE ps;
+	uint32_t n;
+	size_t pk_len;
+	size_t sk_len;
+	size_t sig_len;
+};
+
+static const struct mldsa_set mldsa_sets[] = {
+	{ CKP_ML_DSA_44, 44, 1312, 2560, 2420 },
+	{ CKP_ML_DSA_65, 65, 1952, 4032, 3309 },
+	{ CKP_ML_DSA_87, 87, 2592, 4896, 4627 },
+};
+
+static const struct mldsa_set *mldsa_set_of(uint32_t n)
+{
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mldsa_sets); i++)
+		if (mldsa_sets[i].n == n)
+			return mldsa_sets + i;
+	return NULL;
+}
+
+/*
+ * The hash mechanism for CK_HASH_SIGN_ADDITIONAL_CONTEXT of the hash of a
+ * HashML-DSA vector, 0 if the token has none: the token offers SHA-2 for
+ * CKM_HASH_ML_DSA.
+ */
+static CK_MECHANISM_TYPE mldsa_hash_of(uint32_t tee_alg)
+{
+	switch (tee_alg) {
+	case TEE_ALG_SHA224:
+		return CKM_SHA224;
+	case TEE_ALG_SHA256:
+		return CKM_SHA256;
+	case TEE_ALG_SHA384:
+		return CKM_SHA384;
+	case TEE_ALG_SHA512:
+		return CKM_SHA512;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * The SHA-256 digests come from OpenSSL, a crypto library other than the
+ * token's, as the reference. Without OpenSSL the comparisons that need
+ * one are left out.
+ */
+static bool mldsa_sha256_matches(ADBG_Case_t *c, const void *buf, size_t len,
+				 const uint8_t *expect, size_t expect_len)
+{
+#ifdef OPENSSL_FOUND
+	uint8_t digest[32] = { };
+	unsigned int digest_len = sizeof(digest);
+
+	if (!ADBG_EXPECT_TRUE(c, EVP_Digest(buf, len, digest, &digest_len,
+					    EVP_sha256(), NULL)))
+		return false;
+	return ADBG_EXPECT_BUFFER(c, expect, expect_len, digest, digest_len);
+#else
+	static bool logged;
+
+	if (!logged)
+		Do_ADBG_Log("No OpenSSL: signatures not compared with the vectors");
+	logged = true;
+	return true;
+#endif
+}
+
+static CK_RV mldsa_import_pub(CK_SESSION_HANDLE session,
+			      CK_ML_DSA_PARAMETER_SET_TYPE ps, const void *pk,
+			      size_t pk_len, CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PUBLIC_KEY },
+			sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_ML_DSA },
+			sizeof(CK_KEY_TYPE) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_VALUE, (void *)pk, pk_len },
+	};
+
+	return C_CreateObject(session, attrs, ARRAY_SIZE(attrs) - !pk, key);
+}
+
+/* The seed (CKA_SEED), the expanded key (CKA_VALUE) or both */
+static CK_RV mldsa_import_priv(CK_SESSION_HANDLE session,
+			       CK_ML_DSA_PARAMETER_SET_TYPE ps,
+			       const void *seed, size_t seed_len,
+			       const void *sk, size_t sk_len,
+			       CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE attrs[6] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PRIVATE_KEY },
+			sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_ML_DSA },
+			sizeof(CK_KEY_TYPE) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ULONG n = 4;
+
+	if (seed)
+		attrs[n++] = (CK_ATTRIBUTE) { CKA_SEED, (void *)seed, seed_len };
+	if (sk)
+		attrs[n++] = (CK_ATTRIBUTE) { CKA_VALUE, (void *)sk, sk_len };
+
+	return C_CreateObject(session, attrs, n, key);
+}
+
+static CK_RV mldsa_sign(CK_SESSION_HANDLE session, CK_MECHANISM *mecha,
+			CK_OBJECT_HANDLE key, const void *msg, size_t msg_len,
+			uint8_t *sig, CK_ULONG *sig_len)
+{
+	CK_RV rv = C_SignInit(session, mecha, key);
+
+	if (rv)
+		return rv;
+	return C_Sign(session, (CK_BYTE_PTR)msg, msg_len, sig, sig_len);
+}
+
+static CK_RV mldsa_verify(CK_SESSION_HANDLE session, CK_MECHANISM *mecha,
+			  CK_OBJECT_HANDLE key, const void *msg,
+			  size_t msg_len, const uint8_t *sig, CK_ULONG sig_len)
+{
+	CK_RV rv = C_VerifyInit(session, mecha, key);
+
+	if (rv)
+		return rv;
+	return C_Verify(session, (CK_BYTE_PTR)msg, msg_len, (CK_BYTE_PTR)sig,
+			sig_len);
+}
+
+/* The message in two parts */
+static CK_RV mldsa_sign_multi(CK_SESSION_HANDLE session, CK_MECHANISM *mecha,
+			      CK_OBJECT_HANDLE key, const void *msg,
+			      size_t msg_len, uint8_t *sig, CK_ULONG *sig_len)
+{
+	CK_RV rv = C_SignInit(session, mecha, key);
+
+	if (!rv)
+		rv = C_SignUpdate(session, (CK_BYTE_PTR)msg, msg_len / 3);
+	if (!rv)
+		rv = C_SignUpdate(session, (CK_BYTE_PTR)msg + msg_len / 3,
+				  msg_len - msg_len / 3);
+	if (!rv)
+		rv = C_SignFinal(session, sig, sig_len);
+	return rv;
+}
+
+static CK_RV mldsa_verify_multi(CK_SESSION_HANDLE session,
+				CK_MECHANISM *mecha, CK_OBJECT_HANDLE key,
+				const void *msg, size_t msg_len,
+				const uint8_t *sig, CK_ULONG sig_len)
+{
+	CK_RV rv = C_VerifyInit(session, mecha, key);
+
+	if (!rv)
+		rv = C_VerifyUpdate(session, (CK_BYTE_PTR)msg, msg_len / 2);
+	if (!rv)
+		rv = C_VerifyUpdate(session, (CK_BYTE_PTR)msg + msg_len / 2,
+				    msg_len - msg_len / 2);
+	if (!rv)
+		rv = C_VerifyFinal(session, (CK_BYTE_PTR)sig, sig_len);
+	return rv;
+}
+
+static CK_RV get_attr(CK_SESSION_HANDLE session, CK_OBJECT_HANDLE obj,
+		      CK_ATTRIBUTE_TYPE type, void *buf, CK_ULONG *len)
+{
+	CK_ATTRIBUTE attr = { type, buf, *len };
+	CK_RV rv = C_GetAttributeValue(session, obj, &attr, 1);
+
+	*len = attr.ulValueLen;
+	return rv;
+}
+
+static CK_RV mldsa_generate(CK_SESSION_HANDLE session,
+			    CK_ML_DSA_PARAMETER_SET_TYPE ps, bool sensitive,
+			    CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv)
+{
+	CK_MECHANISM mecha = { CKM_ML_DSA_KEY_PAIR_GEN, NULL, 0 };
+	CK_BBOOL sens = sensitive ? CK_TRUE : CK_FALSE;
+	CK_BBOOL extr = sensitive ? CK_FALSE : CK_TRUE;
+	/* Class and key type come from the mechanism */
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &sens, sizeof(sens) },
+		{ CKA_EXTRACTABLE, &extr, sizeof(extr) },
+	};
+
+	return C_GenerateKeyPair(session, &mecha, pub_attrs,
+				 ARRAY_SIZE(pub_attrs), priv_attrs,
+				 ARRAY_SIZE(priv_attrs), pub, priv);
+}
+
+static void test_mldsa_mechanism_info(ADBG_Case_t *c, CK_SLOT_ID slot)
+{
+	static const CK_MECHANISM_TYPE mechas[] = {
+		CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_DSA, CKM_HASH_ML_DSA,
+		CKM_HASH_ML_DSA_SHA224, CKM_HASH_ML_DSA_SHA256,
+		CKM_HASH_ML_DSA_SHA384, CKM_HASH_ML_DSA_SHA512,
+		CKM_HASH_ML_DSA_SHA3_224, CKM_HASH_ML_DSA_SHA3_256,
+		CKM_HASH_ML_DSA_SHA3_384, CKM_HASH_ML_DSA_SHA3_512,
+		CKM_HASH_ML_DSA_SHAKE128, CKM_HASH_ML_DSA_SHAKE256,
+	};
+	CK_MECHANISM_INFO info = { };
+	CK_FLAGS flags = 0;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mechas); i++) {
+		if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, mechas[i],
+							     &info)))
+			return;
+		/* PKCS#11 v3.2: the sizes of the public keys in bytes */
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 1312);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 2592);
+		if (mechas[i] == CKM_ML_DSA_KEY_PAIR_GEN)
+			flags = CKF_GENERATE_KEY_PAIR;
+		else
+			flags = CKF_SIGN | CKF_VERIFY;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ~CKF_HW, ==,
+					     flags);
+	}
+}
+
+/*
+ * NIST ACVP vectors: deterministic signatures of known keys. The message of
+ * a HashML-DSA vector is the hash, as CKM_HASH_ML_DSA takes it.
+ */
+static void test_mldsa_vectors(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_SIGN_ADDITIONAL_CONTEXT params = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+	};
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT hash_params = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+	};
+	CK_MECHANISM pure = { CKM_ML_DSA, &params, sizeof(params) };
+	CK_MECHANISM prehashed = { CKM_HASH_ML_DSA, &hash_params,
+				   sizeof(hash_params) };
+	CK_MECHANISM mecha = { };
+	const struct xtest_mldsa_sig_vector *v = NULL;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	const struct mldsa_set *set = NULL;
+	static uint8_t sig[MLDSA_SIG_MAX];
+	CK_ULONG sig_len = 0;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mldsa_sig_vectors); i++) {
+		v = mldsa_sig_vectors + i;
+		set = mldsa_set_of(v->ps);
+		if (!ADBG_EXPECT_NOT_NULL(c, set))
+			return;
+
+		if (v->prehash) {
+			hash_params.hash = mldsa_hash_of(v->prehash);
+			if (!hash_params.hash) {
+				Do_ADBG_Log("Vector %zu: no PKCS#11 hash, skip",
+					    i);
+				continue;
+			}
+			hash_params.pContext = (CK_BYTE_PTR)v->ctx;
+			hash_params.ulContextLen = v->ctx_len;
+			mecha = prehashed;
+		} else {
+			params.pContext = (CK_BYTE_PTR)v->ctx;
+			params.ulContextLen = v->ctx_len;
+			mecha = pure;
+		}
+
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_import_pub(session, set->ps,
+							   v->pk, v->pk_len,
+							   &pub)))
+			return;
+
+		if (!v->valid) {
+			ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+					      mldsa_verify(session, &mecha,
+							   pub, v->msg,
+							   v->msg_len, v->sig,
+							   v->sig_len));
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+			continue;
+		}
+
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_import_priv(session, set->ps,
+							    NULL, 0, v->sk,
+							    v->sk_len, &priv)))
+			goto out;
+
+		sig_len = sizeof(sig);
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &mecha, priv,
+						     v->msg, v->msg_len, sig,
+						     &sig_len)) ||
+		    !mldsa_sha256_matches(c, sig, sig_len, v->sig_sha256,
+					  v->sig_sha256_len))
+			goto out;
+
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &mecha, pub,
+						       v->msg, v->msg_len, sig,
+						       sig_len)))
+			goto out;
+
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+		priv = CK_INVALID_HANDLE;
+		pub = CK_INVALID_HANDLE;
+	}
+	return;
+out:
+	if (priv != CK_INVALID_HANDLE)
+		C_DestroyObject(session, priv);
+	C_DestroyObject(session, pub);
+}
+
+static void test_mldsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				 const struct mldsa_set *set)
+{
+	static const uint8_t msg[] = "PKCS#11 ML-DSA in OP-TEE";
+	static const uint8_t ctxs[] = "xtest context";
+	CK_SIGN_ADDITIONAL_CONTEXT det = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+		.pContext = (CK_BYTE_PTR)ctxs,
+		.ulContextLen = sizeof(ctxs),
+	};
+	CK_SIGN_ADDITIONAL_CONTEXT det_noctx = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+	};
+#ifdef OPENSSL_FOUND
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT det_hash = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+		.hash = CKM_SHA256,
+	};
+	CK_MECHANISM prehashed = { CKM_HASH_ML_DSA, &det_hash,
+				   sizeof(det_hash) };
+	uint8_t digest[32] = { };
+	unsigned int digest_len = sizeof(digest);
+#endif
+	CK_MECHANISM pure = { CKM_ML_DSA, NULL, 0 };
+	CK_MECHANISM pure_det = { CKM_ML_DSA, &det, sizeof(det) };
+	CK_MECHANISM sha256 = { CKM_HASH_ML_DSA_SHA256, &det_noctx,
+				sizeof(det_noctx) };
+	CK_MECHANISM shake256 = { CKM_HASH_ML_DSA_SHAKE256, &det_noctx,
+				  sizeof(det_noctx) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE imp[4] = { };
+	CK_OBJECT_HANDLE bad = CK_INVALID_HANDLE;
+	CK_ML_DSA_PARAMETER_SET_TYPE ps = 0;
+	static uint8_t sig[MLDSA_SIG_MAX];
+	static uint8_t sig2[MLDSA_SIG_MAX];
+	static uint8_t pk[MLDSA_PK_MAX];
+	static uint8_t sk[MLDSA_SK_MAX];
+	uint8_t seed[MLDSA_SEED_LEN + 1] = { };
+	CK_BBOOL local = CK_FALSE;
+	CK_ULONG sig_len = 0;
+	CK_ULONG sig2_len = 0;
+	CK_ULONG len = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_generate(session, set->ps, false,
+						 &pub, &priv)))
+		return;
+
+	/* Attributes of the generated keys */
+	len = sizeof(ps);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, pub, CKA_PARAMETER_SET,
+					   &ps, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ps, ==, set->ps))
+		goto out;
+	len = sizeof(ps);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_PARAMETER_SET,
+					   &ps, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ps, ==, set->ps))
+		goto out;
+	len = sizeof(pk);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, pub, CKA_VALUE, pk,
+					   &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, set->pk_len))
+		goto out;
+	len = sizeof(sk);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_VALUE, sk,
+					   &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, set->sk_len))
+		goto out;
+	len = sizeof(seed);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_SEED, seed,
+					   &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, MLDSA_SEED_LEN))
+		goto out;
+	len = sizeof(local);
+	if (!ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_LOCAL, &local,
+					   &len)) ||
+	    !ADBG_EXPECT_TRUE(c, local))
+		goto out;
+
+	/* Hedged by default: two signatures differ, both verify */
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, &pure, priv)))
+		goto out;
+	sig_len = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)msg,
+					 sizeof(msg), NULL, &sig_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, set->sig_len))
+		goto out;
+	sig_len--;
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_BUFFER_TOO_SMALL,
+				   C_Sign(session, (CK_BYTE_PTR)msg,
+					  sizeof(msg), sig, &sig_len)))
+		goto out;
+	sig_len = sizeof(sig);
+	if (!ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)msg,
+					 sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, set->sig_len))
+		goto out;
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure, priv, msg,
+					     sizeof(msg), sig2, &sig2_len)) ||
+	    !ADBG_EXPECT_TRUE(c, memcmp(sig, sig2, sig_len) != 0))
+		goto out;
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure, pub, msg,
+					       sizeof(msg), sig, sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure, pub, msg,
+					       sizeof(msg), sig2, sig2_len)))
+		goto out;
+
+	/* Signatures that must not verify */
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				   mldsa_verify(session, &pure_det, pub, msg,
+						sizeof(msg), sig, sig_len)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_LEN_RANGE,
+				   mldsa_verify(session, &pure, pub, msg,
+						sizeof(msg), sig,
+						sig_len - 1)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				   mldsa_verify(session, &pure, pub, msg,
+						sizeof(msg) - 1, sig,
+						sig_len)))
+		goto out;
+	sig[sig_len / 2] ^= 1;
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				   mldsa_verify(session, &pure, pub, msg,
+						sizeof(msg), sig, sig_len)))
+		goto out;
+
+	/* Deterministic with a context: the same signature twice */
+	sig_len = sizeof(sig);
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg,
+					     sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg,
+					     sizeof(msg), sig2, &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure_det, pub, msg,
+					       sizeof(msg), sig, sig_len)))
+		goto out;
+
+	/*
+	 * The key imported from the seed, the expanded key or both gives the
+	 * same deterministic signature
+	 */
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_import_priv(session, set->ps, seed,
+						    MLDSA_SEED_LEN, NULL, 0,
+						    imp)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_import_priv(session, set->ps, NULL, 0,
+						    sk, set->sk_len,
+						    imp + 1)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_import_priv(session, set->ps, seed,
+						    MLDSA_SEED_LEN, sk,
+						    set->sk_len, imp + 2)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_import_pub(session, set->ps, pk,
+						   set->pk_len, imp + 3)))
+		goto out;
+	for (i = 0; i < 3; i++) {
+		sig2_len = sizeof(sig2);
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det,
+						     imp[i], msg, sizeof(msg),
+						     sig2, &sig2_len)) ||
+		    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len))
+			goto out;
+	}
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure_det, imp[3],
+					       msg, sizeof(msg), sig,
+					       sig_len)))
+		goto out;
+
+	/* A seed that does not match the expanded key */
+	seed[0] ^= 1;
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+				   mldsa_import_priv(session, set->ps, seed,
+						     MLDSA_SEED_LEN, sk,
+						     set->sk_len, &bad))) {
+		C_DestroyObject(session, bad);
+		goto out;
+	}
+
+	/*
+	 * HashML-DSA: the token hashes the message, in one part or several,
+	 * or signs the hash the client computed. Not valid as pure ML-DSA.
+	 */
+	sig_len = sizeof(sig);
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &sha256, priv, msg,
+					     sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign_multi(session, &sha256, priv,
+						   msg, sizeof(msg), sig2,
+						   &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len))
+		goto out;
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_verify_multi(session, &sha256, pub,
+						     msg, sizeof(msg), sig,
+						     sig_len)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				   mldsa_verify(session, &pure, pub, msg,
+						sizeof(msg), sig, sig_len)))
+		goto out;
+#ifdef OPENSSL_FOUND
+	/* The hash computed by OpenSSL, as the reference, signed as given */
+	if (!ADBG_EXPECT_TRUE(c, EVP_Digest(msg, sizeof(msg), digest,
+					    &digest_len, EVP_sha256(), NULL)))
+		goto out;
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &prehashed, priv,
+					     digest, digest_len, sig2,
+					     &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &prehashed, pub,
+					       digest, digest_len, sig,
+					       sig_len)))
+		goto out;
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				   mldsa_sign(session, &prehashed, priv,
+					      digest, digest_len - 1, sig2,
+					      &sig2_len)))
+		goto out;
+#else
+	Do_ADBG_Log("No OpenSSL: CKM_HASH_ML_DSA not checked against a reference hash");
+#endif
+
+	/* SHAKE256: size query first, then the same signature in parts */
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, &shake256, priv)))
+		goto out;
+	sig_len = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)msg,
+					 sizeof(msg), NULL, &sig_len)))
+		goto out;
+	sig_len = sizeof(sig);
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)msg,
+					 sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign_multi(session, &shake256, priv,
+						   msg, sizeof(msg), sig2,
+						   &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &shake256, pub, msg,
+					       sizeof(msg), sig, sig_len)))
+		goto out;
+
+	/* Pure ML-DSA is single-part */
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &pure, priv)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
+				      C_SignUpdate(session, (CK_BYTE_PTR)msg,
+						   sizeof(msg)));
+out:
+	for (i = 0; i < ARRAY_SIZE(imp); i++)
+		if (imp[i])
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, imp[i]));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+/* Refused templates and mechanism parameters, and sensitive keys */
+static void test_mldsa_invalid(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static const uint8_t msg[] = "msg";
+	static uint8_t ctxs[256];
+	static uint8_t sig[MLDSA_SIG_MAX];
+	static uint8_t buf[MLDSA_SK_MAX];
+	const struct mldsa_set *set = mldsa_sets;
+	CK_ML_DSA_PARAMETER_SET_TYPE ps = set->ps;
+	CK_ML_DSA_PARAMETER_SET_TYPE bad_ps = 4;
+	CK_MECHANISM gen = { CKM_ML_DSA_KEY_PAIR_GEN, NULL, 0 };
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_SIGN_ADDITIONAL_CONTEXT params = { };
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT hash_params = {
+		.hash = CKM_MD5,
+	};
+	CK_MECHANISM mecha = { CKM_ML_DSA, &params, sizeof(params) };
+	CK_MECHANISM hash_mecha = { CKM_HASH_ML_DSA, &hash_params,
+				    sizeof(hash_params) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj = CK_INVALID_HANDLE;
+	CK_ULONG sig_len = 0;
+	CK_ULONG len = 0;
+
+	/*
+	 * The parameter set: missing, unknown, or in the private key template
+	 * (PKCS#11 v3.2 table 13 footnote 4), even when it is the same
+	 */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 1,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &bad_ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 2, &pub, &priv));
+
+	/* Imported keys: missing or wrong sized values */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      mldsa_import_pub(session, ps, NULL, 0, &obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mldsa_import_pub(session, ps, buf,
+					       set->pk_len - 1, &obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      mldsa_import_priv(session, ps, NULL, 0, NULL, 0,
+						&obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mldsa_import_priv(session, ps, buf,
+						MLDSA_SEED_LEN - 1, NULL, 0,
+						&obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      mldsa_import_priv(session, ps, NULL, 0, buf,
+						set->sk_len + 1, &obj));
+
+	/* A sensitive key keeps its seed and expanded key */
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_generate(session, ps, true, &pub,
+						 &priv)))
+		return;
+	len = sizeof(buf);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_SENSITIVE,
+			      get_attr(session, priv, CKA_SEED, buf, &len));
+	len = sizeof(buf);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_SENSITIVE,
+			      get_attr(session, priv, CKA_VALUE, buf, &len));
+
+	/* Mechanism parameters */
+	params.pContext = ctxs;
+	params.ulContextLen = sizeof(ctxs);
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &mecha, priv));
+	params.ulContextLen = sizeof(ctxs) - 1;
+	params.hedgeVariant = CKH_DETERMINISTIC_REQUIRED + 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &mecha, priv));
+	/* Valid parameters but for their length */
+	params.hedgeVariant = CKH_HEDGE_REQUIRED;
+	mecha.ulParameterLen = sizeof(params) - 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &mecha, priv));
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &hash_mecha, priv));
+
+	/* The longest context is fine */
+	params.hedgeVariant = CKH_HEDGE_REQUIRED;
+	mecha.ulParameterLen = sizeof(params);
+	sig_len = sizeof(sig);
+	if (ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &mecha, priv, msg,
+					    sizeof(msg), sig, &sig_len)))
+		ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &mecha, pub, msg,
+						  sizeof(msg), sig, sig_len));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+#include <openssl/core_names.h>
+#include <openssl/err.h>
+#include <openssl/params.h>
+#include <openssl/rand.h>
+
+static bool ossl_mldsa_sign_verify(EVP_PKEY *pkey, const char *alg,
+				   bool sign, bool deterministic,
+				   const uint8_t *ctxs, size_t ctx_len,
+				   const uint8_t *msg, size_t msg_len,
+				   uint8_t *sig, size_t *sig_len)
+{
+	EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, pkey, NULL);
+	EVP_SIGNATURE *s = EVP_SIGNATURE_fetch(NULL, alg, NULL);
+	int det = deterministic;
+	OSSL_PARAM p[] = {
+		OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+					(void *)ctxs, ctx_len),
+		OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &det),
+		OSSL_PARAM_END
+	};
+	bool ok = false;
+
+	if (sign)
+		ok = ctx && s && EVP_PKEY_sign_message_init(ctx, s, p) > 0 &&
+		     EVP_PKEY_sign(ctx, sig, sig_len, msg, msg_len) > 0;
+	else
+		ok = ctx && s && EVP_PKEY_verify_message_init(ctx, s, p) > 0 &&
+		     EVP_PKEY_verify(ctx, sig, *sig_len, msg, msg_len) == 1;
+	EVP_SIGNATURE_free(s);
+	EVP_PKEY_CTX_free(ctx);
+	ERR_clear_error();
+	return ok;
+}
+
+/*
+ * The token and OpenSSL (>= 3.5): a key from a random seed, imported in
+ * the token as the seed only, gives byte-identical deterministic
+ * signatures; hedged signatures of either verify on the other side.
+ */
+static void test_mldsa_openssl(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       const struct mldsa_set *set)
+{
+	static const uint8_t ctxs[] = "cross-check";
+	CK_SIGN_ADDITIONAL_CONTEXT det = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+		.pContext = (CK_BYTE_PTR)ctxs,
+		.ulContextLen = sizeof(ctxs),
+	};
+	CK_SIGN_ADDITIONAL_CONTEXT hedged = {
+		.hedgeVariant = CKH_HEDGE_REQUIRED,
+		.pContext = (CK_BYTE_PTR)ctxs,
+		.ulContextLen = sizeof(ctxs),
+	};
+	CK_MECHANISM det_mecha = { CKM_ML_DSA, &det, sizeof(det) };
+	CK_MECHANISM hedged_mecha = { CKM_ML_DSA, &hedged, sizeof(hedged) };
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	static uint8_t sig[MLDSA_SIG_MAX];
+	static uint8_t ossl_sig[MLDSA_SIG_MAX];
+	static uint8_t pk[MLDSA_PK_MAX];
+	uint8_t seed[MLDSA_SEED_LEN] = { };
+	uint8_t msg[100] = { };
+	EVP_PKEY_CTX *kctx = NULL;
+	EVP_PKEY *pkey = NULL;
+	char alg[16] = { };
+	size_t ossl_sig_len = 0;
+	size_t pk_len = sizeof(pk);
+	CK_ULONG sig_len = 0;
+	OSSL_PARAM p[] = {
+		OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, seed,
+					sizeof(seed)),
+		OSSL_PARAM_END
+	};
+
+	snprintf(alg, sizeof(alg), "ML-DSA-%"PRIu32, set->n);
+	if (!ADBG_EXPECT_TRUE(c, RAND_bytes(seed, sizeof(seed)) == 1 &&
+				 RAND_bytes(msg, sizeof(msg)) == 1))
+		return;
+
+	kctx = EVP_PKEY_CTX_new_from_name(NULL, alg, NULL);
+	if (!ADBG_EXPECT_TRUE(c, kctx && EVP_PKEY_keygen_init(kctx) > 0 &&
+				 EVP_PKEY_CTX_set_params(kctx, p) > 0 &&
+				 EVP_PKEY_generate(kctx, &pkey) > 0) ||
+	    !ADBG_EXPECT_TRUE(c, EVP_PKEY_get_octet_string_param(pkey,
+					OSSL_PKEY_PARAM_PUB_KEY, pk,
+					sizeof(pk), &pk_len) > 0))
+		goto out;
+
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_import_priv(session, set->ps, seed,
+						    sizeof(seed), NULL, 0,
+						    &priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_import_pub(session, set->ps, pk,
+						   pk_len, &pub)))
+		goto out;
+
+	sig_len = sizeof(sig);
+	ossl_sig_len = sizeof(ossl_sig);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &det_mecha, priv, msg,
+					     sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_TRUE(c, ossl_mldsa_sign_verify(pkey, alg, true, true,
+							ctxs, sizeof(ctxs),
+							msg, sizeof(msg),
+							ossl_sig,
+							&ossl_sig_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, ossl_sig, ossl_sig_len, sig, sig_len))
+		goto out;
+
+	sig_len = sizeof(sig);
+	ossl_sig_len = sizeof(ossl_sig);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &hedged_mecha, priv,
+					     msg, sizeof(msg), sig,
+					     &sig_len)))
+		goto out;
+	ossl_sig_len = sig_len;
+	if (!ADBG_EXPECT_TRUE(c, ossl_mldsa_sign_verify(pkey, alg, false,
+							false, ctxs,
+							sizeof(ctxs), msg,
+							sizeof(msg), sig,
+							&ossl_sig_len)))
+		goto out;
+	ossl_sig_len = sizeof(ossl_sig);
+	if (ADBG_EXPECT_TRUE(c, ossl_mldsa_sign_verify(pkey, alg, true, false,
+						       ctxs, sizeof(ctxs),
+						       msg, sizeof(msg),
+						       ossl_sig,
+						       &ossl_sig_len)))
+		ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &hedged_mecha, pub,
+						  msg, sizeof(msg), ossl_sig,
+						  ossl_sig_len));
+out:
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	EVP_PKEY_free(pkey);
+	EVP_PKEY_CTX_free(kctx);
+}
+#endif /* OPENSSL_VERSION_NUMBER >= 0x30500000L */
+
+static void xtest_pkcs11_test_1035(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (C_GetMechanismInfo(slot, CKM_ML_DSA, &info) ==
+	    CKR_MECHANISM_INVALID) {
+		Do_ADBG_Log("CKM_ML_DSA not supported: skip test");
+		goto out_close_lib;
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA mechanism info");
+	test_mldsa_mechanism_info(c, slot);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA NIST ACVP vectors");
+	test_mldsa_vectors(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (i = 0; i < ARRAY_SIZE(mldsa_sets); i++) {
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%"PRIu32" generated keys",
+				     mldsa_sets[i].n);
+		test_mldsa_generated(c, session, mldsa_sets + i);
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA invalid templates and parameters");
+	test_mldsa_invalid(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+	for (i = 0; i < ARRAY_SIZE(mldsa_sets); i++) {
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%"PRIu32" OpenSSL cross-check",
+				     mldsa_sets[i].n);
+		test_mldsa_openssl(c, session, mldsa_sets + i);
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+#endif
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1035, xtest_pkcs11_test_1035,
+		 "PKCS11: ML-DSA signatures");
+#endif /* CKM_ML_DSA */
+
+
 /*
  * CKM_AES_CBC_PAD, AES-128 with the zero key and IV (cktest_aes128_key,
  * cktest_aes128_iv), expected values computed with OpenSSL 3.5.
