@@ -110,6 +110,7 @@ if (CFG_PKCS11_TA)
 	add_compile_options(-DCFG_PKCS11_TA)
 	list (APPEND SRC pkcs11_1000.c)
 	list (APPEND SRC pkcs11_helpers.c)
+	list (APPEND SRC pkcs11_2000.c)
 endif()
 
 if (CFG_APP_SECRETS_TA)

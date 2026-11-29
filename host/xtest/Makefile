@@ -91,6 +91,7 @@ endif
 ifeq ($(CFG_PKCS11_TA),y)
 srcs += pkcs11_1000.c
 srcs += pkcs11_helpers.c
+srcs += pkcs11_2000.c
 endif
 
 ifeq ($(CFG_APP_SECRETS_TA),y)
