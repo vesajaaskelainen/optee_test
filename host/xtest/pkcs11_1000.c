@@ -2516,6 +2516,24 @@ static CK_RV test_find_objects(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 	return rv2;
 }
 
+/* Number of CKO_PROFILE objects the token presents (PKCS#11 v3.2) */
+static CK_ULONG count_profile_objects(CK_SESSION_HANDLE session)
+{
+	CK_OBJECT_CLASS class = CKO_PROFILE;
+	CK_ATTRIBUTE find[] = {
+		{ CKA_CLASS, &class, sizeof(class) },
+	};
+	CK_OBJECT_HANDLE objs[16] = { };
+	CK_ULONG count = 0;
+
+	if (C_FindObjectsInit(session, find, ARRAY_SIZE(find)))
+		return 0;
+	if (C_FindObjects(session, objs, ARRAY_SIZE(objs), &count))
+		count = 0;
+	C_FindObjectsFinal(session);
+	return count;
+}
+
 static void destroy_persistent_objects(ADBG_Case_t *c, CK_SLOT_ID slot)
 {
 	uint32_t rv = CKR_GENERAL_ERROR;
@@ -2525,6 +2543,10 @@ static void destroy_persistent_objects(ADBG_Case_t *c, CK_SLOT_ID slot)
 	CK_ULONG count = 1;
 	CK_ATTRIBUTE cktest_find_all_token_objs[] = {
 		{ CKA_TOKEN, &(CK_BBOOL){CK_TRUE}, sizeof(CK_BBOOL) },
+	};
+	CK_BBOOL destroyable_val = CK_FALSE;
+	CK_ATTRIBUTE destroyable = {
+		CKA_DESTROYABLE, &destroyable_val, sizeof(destroyable_val)
 	};
 
 	rv = init_user_test_token_pin_auth(slot);
@@ -2552,6 +2574,13 @@ static void destroy_persistent_objects(ADBG_Case_t *c, CK_SLOT_ID slot)
 			goto bail;
 		if (!count)
 			break;
+
+		/* Skip read-only objects such as the CKO_PROFILE ones */
+		rv = C_GetAttributeValue(session, obj_hdl, &destroyable, 1);
+		if (!ADBG_EXPECT_CK_OK(c, rv))
+			goto bail;
+		if (!destroyable_val)
+			continue;
 
 		rv = C_DestroyObject(session, obj_hdl);
 		ADBG_EXPECT_CK_OK(c, rv);
@@ -2802,8 +2831,10 @@ static void xtest_pkcs11_test_1011(ADBG_Case_t *c)
 	 */
 	Do_ADBG_BeginSubCase(c, "Find all objects by passing NULL template");
 
+	/* All objects include the token's CKO_PROFILE objects */
 	rv = test_find_objects(c, session, NULL, 0, obj_found,
-			       ARRAY_SIZE(obj_found), 4);
+			       ARRAY_SIZE(obj_found),
+			       4 + count_profile_objects(session));
 	if (!ADBG_EXPECT_CK_OK(c, rv))
 		goto out;
 
