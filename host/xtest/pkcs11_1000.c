@@ -7852,6 +7852,24 @@ static int test_rsa_oaep_operations(ADBG_Case_t *c,
 			goto err_destr_obj;
 	}
 
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "%s: unsupported OAEP hash", rsa_name);
+
+	/* A hash the token does not offer for OAEP is a parameter error */
+	oaep_params.hashAlg = CKM_MD5;
+	oaep_params.mgf = CKG_MGF1_SHA256;
+	oaep_params.pSourceData = NULL;
+	oaep_params.ulSourceDataLen = 0;
+
+	rv = C_EncryptInit(session, &crypt_mechanism, public_key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID, rv))
+		goto err_destr_obj;
+
+	rv = C_DecryptInit(session, &crypt_mechanism, private_key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID, rv))
+		goto err_destr_obj;
+
 	rv = C_DestroyObject(session, private_key);
 	if (!ADBG_EXPECT_CK_OK(c, rv))
 		goto err_destr_pub_obj;
