@@ -1630,6 +1630,100 @@ static CK_RV open_cipher_session(ADBG_Case_t *c,
 	return rv;
 }
 
+/*
+ * PKCS#11 v3.0: C_*Init() with a NULL mechanism and C_SessionCancel()
+ * terminate the active operation; nothing happens for other operations.
+ */
+static void test_terminate_operation(ADBG_Case_t *c, CK_SLOT_ID slot)
+{
+	CK_MECHANISM mechanism = { CKM_SHA256, NULL, 0 };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_BYTE data[] = { 1, 2, 3 };
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	Do_ADBG_BeginSubCase(c, "Terminate an active operation");
+
+	rv = C_OpenSession(slot, CKF_SERIAL_SESSION, NULL, 0, &session);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	/* NULL mechanism */
+	rv = C_DigestInit(session, &mechanism);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_EncryptInit(session, NULL, CK_INVALID_HANDLE);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DigestInit(session, &mechanism);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_ACTIVE, rv))
+		goto out;
+
+	rv = C_DigestInit(session, NULL);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DigestUpdate(session, data, sizeof(data));
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED, rv))
+		goto out;
+
+	/* Nothing active: no effect */
+	rv = C_SignInit(session, NULL, CK_INVALID_HANDLE);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	/* C_SessionCancel() */
+	rv = C_DigestInit(session, &mechanism);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_SessionCancel(session, 0);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_SessionCancel(session, CKF_ENCRYPT | CKF_SIGN);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DigestUpdate(session, data, sizeof(data));
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_SessionCancel(session, CKF_DIGEST | CKF_VERIFY);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DigestUpdate(session, data, sizeof(data));
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED, rv))
+		goto out;
+
+	/* Object search */
+	rv = C_FindObjectsInit(session, NULL, 0);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_SessionCancel(session, CKF_FIND_OBJECTS);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_FindObjectsFinal(session);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED, rv))
+		goto out;
+
+	rv = C_SessionCancel(session, CKF_FIND_OBJECTS);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_SessionCancel(CK_INVALID_HANDLE, CKF_DIGEST);
+	ADBG_EXPECT_CK_RESULT(c, CKR_SESSION_HANDLE_INVALID, rv);
+out:
+	if (session != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
 static void xtest_pkcs11_test_1007(ADBG_Case_t *c)
 {
 	CK_RV rv = CKR_GENERAL_ERROR;
@@ -1699,6 +1793,7 @@ static void xtest_pkcs11_test_1007(ADBG_Case_t *c)
 	ADBG_EXPECT_CK_OK(c, rv);
 	sessions[0] = CK_INVALID_HANDLE;
 
+	test_terminate_operation(c, slot);
 out:
 	for (n = 0; n < ARRAY_SIZE(sessions); n++) {
 		if (sessions[n] == CK_INVALID_HANDLE)
