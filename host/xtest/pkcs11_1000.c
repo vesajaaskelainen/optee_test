@@ -455,6 +455,13 @@ static void xtest_pkcs11_test_1002(ADBG_Case_t *c)
 	if (!ADBG_EXPECT_CK_RESULT(c, CKR_SESSION_PARALLEL_NOT_SUPPORTED, rv))
 		goto bail;
 
+	/* PKCS#11 v3.2: the token has no asynchronous sessions */
+	session_flags = CKF_SERIAL_SESSION | CKF_ASYNC_SESSION;
+
+	rv = C_OpenSession(slot, session_flags, NULL, 0, &session[0]);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_SESSION_ASYNC_NOT_SUPPORTED, rv))
+		goto bail;
+
 	session_flags = CKF_SERIAL_SESSION;
 
 	rv = C_OpenSession(slot, session_flags, NULL, 0, &session[0]);
