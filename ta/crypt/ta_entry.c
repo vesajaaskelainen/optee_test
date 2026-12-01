@@ -169,6 +169,21 @@ TEE_Result TA_InvokeCommandEntryPoint(void *pSessionContext,
 	case TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT:
 		return ta_entry_open_persistent_object(nParamTypes, pParams);
 
+	case TA_CRYPT_CMD_CIPHER_INIT_PS:
+		return ta_entry_cipher_init_ps(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_COPY_OPERATION_PS:
+		return ta_entry_copy_operation_ps(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_DERIVE_KEY_PS:
+		return ta_entry_derive_key_ps(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_AE_UPDATE_AAD_PS:
+		return ta_entry_ae_update_aad_ps(nParamTypes, pParams);
+
+	case TA_CRYPT_CMD_PS_FUNCTIONS:
+		return ta_entry_ps_functions(nParamTypes, pParams);
+
 	case TA_CRYPT_CMD_GENERATE_KEY:
 		return ta_entry_generate_key(nParamTypes, pParams);
 
