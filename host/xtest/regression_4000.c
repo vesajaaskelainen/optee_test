@@ -4249,6 +4249,31 @@ static bool create_key(ADBG_Case_t *c, TEEC_Session *s,
 
 #define XTEST_NO_CURVE 0xFFFFFFFF /* implementation-defined as per GP spec */
 
+/*
+ * Set @attr to the RSA-OAEP MGF1 hash @algo: in the GP v1.4 form, a value
+ * attribute, or in the GP v1.3.1 form, a buffer holding the algorithm,
+ * which OP-TEE still accepts as __OPTEE_ATTR_RSA_OAEP_MGF_HASH. Without
+ * that name, TEE_ATTR_RSA_OAEP_MGF_HASH is the GP v1.3.1 form.
+ */
+static void set_oaep_mgf_hash(TEE_Attribute *attr, uint32_t *algo,
+			      bool v131_form)
+{
+#ifdef __OPTEE_ATTR_RSA_OAEP_MGF_HASH
+	if (!v131_form) {
+		attr->attributeID = TEE_ATTR_RSA_OAEP_MGF_HASH;
+		attr->content.value.a = *algo;
+		attr->content.value.b = 0;
+		return;
+	}
+	attr->attributeID = __OPTEE_ATTR_RSA_OAEP_MGF_HASH;
+#else
+	(void)v131_form;
+	attr->attributeID = TEE_ATTR_RSA_OAEP_MGF_HASH;
+#endif
+	attr->content.ref.buffer = algo;
+	attr->content.ref.length = sizeof(*algo);
+}
+
 static void xtest_tee_test_4006(ADBG_Case_t *c,
 				const struct xtest_ac_case *ac_cases,
 				size_t ac_cases_count)
@@ -4579,12 +4604,8 @@ static void xtest_tee_test_4006(ADBG_Case_t *c,
 			num_algo_params = 0;
 			if (tv->algo == TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA1 ||
 			    tv->algo == TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA256) {
-				algo_params[0].attributeID =
-					TEE_ATTR_RSA_OAEP_MGF_HASH;
-				algo_params[0].content.ref.length =
-					sizeof(sha1_algo_id);
-				algo_params[0].content.ref.buffer =
-					&sha1_algo_id;
+				set_oaep_mgf_hash(algo_params, &sha1_algo_id,
+						  false);
 				num_algo_params = 1;
 			}
 
@@ -4661,12 +4682,8 @@ static void xtest_tee_test_4006(ADBG_Case_t *c,
 			num_algo_params = 0;
 			if (tv->algo == TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA1 ||
 			    tv->algo == TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA256) {
-				algo_params[0].attributeID =
-					TEE_ATTR_RSA_OAEP_MGF_HASH;
-				algo_params[0].content.ref.length =
-					sizeof(sha1_algo_id);
-				algo_params[0].content.ref.buffer =
-					&sha1_algo_id;
+				set_oaep_mgf_hash(algo_params, &sha1_algo_id,
+						  false);
 				num_algo_params = 1;
 			}
 
@@ -4689,10 +4706,11 @@ static void xtest_tee_test_4006(ADBG_Case_t *c,
 
 			/*
 			 * The MGF1 hash must also be taken into account when
-			 * it follows the label
+			 * it follows the label, and in the GP v1.3.1 form
 			 */
 			if (num_algo_params) {
-				algo_params[1] = algo_params[0];
+				set_oaep_mgf_hash(algo_params + 1,
+						  &sha1_algo_id, true);
 				algo_params[0].attributeID =
 					TEE_ATTR_RSA_OAEP_LABEL;
 				algo_params[0].content.ref.buffer = NULL;
