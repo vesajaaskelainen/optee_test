@@ -7862,3 +7862,389 @@ out:
 
 ADBG_CASE_DEFINE(regression, 4021, xtest_tee_test_4021,
 		 "TEE_CopyObjectAttributes1() intersects object usage");
+
+/*
+ * GP TEE Internal Core API v1.4 Panic masking and _PS functions
+ */
+
+static TEEC_Result ta_crypt_cmd_mask_panics(TEEC_Session *s, uint32_t mask,
+					    bool *state)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	op.params[0].value.a = mask;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT, TEEC_VALUE_OUTPUT,
+					 TEEC_NONE, TEEC_NONE);
+
+	res = TEEC_InvokeCommand(s, TA_CRYPT_CMD_MASK_PANICS, &op, &ret_orig);
+	if (!res)
+		*state = op.params[1].value.a;
+
+	return res;
+}
+
+/* The _PS commands return the result of the _PS function as it is */
+static TEEC_Result ta_crypt_cmd_cipher_init_ps(TEEC_Session *s,
+					       TEE_OperationHandle oph,
+					       const void *iv, size_t iv_len)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)oph <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+	if (iv) {
+		op.params[1].tmpref.buffer = (void *)iv;
+		op.params[1].tmpref.size = iv_len;
+		op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+						 TEEC_MEMREF_TEMP_INPUT,
+						 TEEC_NONE, TEEC_NONE);
+	} else {
+		op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT, TEEC_NONE,
+						 TEEC_NONE, TEEC_NONE);
+	}
+
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_CIPHER_INIT_PS, &op,
+				  &ret_orig);
+}
+
+static TEEC_Result ta_crypt_cmd_copy_operation_ps(TEEC_Session *s,
+						  TEE_OperationHandle dst,
+						  TEE_OperationHandle src)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)dst <= UINT32_MAX);
+	assert((uintptr_t)src <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)dst;
+	op.params[0].value.b = (uint32_t)(uintptr_t)src;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT, TEEC_NONE,
+					 TEEC_NONE, TEEC_NONE);
+
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_COPY_OPERATION_PS, &op,
+				  &ret_orig);
+}
+
+static TEEC_Result ta_crypt_cmd_ae_update_aad_ps(TEEC_Session *s,
+						 TEE_OperationHandle oph,
+						 const void *aad, size_t aad_len)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)oph <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+	op.params[1].tmpref.buffer = (void *)aad;
+	op.params[1].tmpref.size = aad_len;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_NONE, TEEC_NONE);
+
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_AE_UPDATE_AAD_PS, &op,
+				  &ret_orig);
+}
+
+static TEEC_Result ta_crypt_cmd_ps_functions(TEEC_Session *s)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_NONE, TEEC_NONE, TEEC_NONE,
+					 TEEC_NONE);
+
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_PS_FUNCTIONS, &op, &ret_orig);
+}
+
+/* An AES operation with a key of key_bits (zero bytes) set */
+static bool ps_aes_op(ADBG_Case_t *c, TEEC_Session *s, uint32_t algo,
+		      uint32_t mode, uint32_t max_bits, uint32_t key_bits,
+		      TEE_OperationHandle *oph)
+{
+	static const uint8_t key[32] = { };
+	TEE_ObjectHandle obj = TEE_HANDLE_NULL;
+	TEE_Attribute attr = { };
+	size_t attr_count = 0;
+	bool ok = false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, oph, algo, mode,
+						max_bits)))
+		return false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s, TEE_TYPE_AES,
+						       key_bits, &obj)))
+		return false;
+
+	xtest_add_attr(&attr_count, &attr, TEE_ATTR_SECRET_VALUE, key,
+		       key_bits / 8);
+	ok = ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, obj, &attr,
+						       attr_count)) &&
+	     ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, *oph, obj));
+
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_free_transient_object(c, s, obj));
+	return ok;
+}
+
+static void test_4026_mask_state(ADBG_Case_t *c, TEEC_Session *s)
+{
+	bool state = true;
+
+	Do_ADBG_BeginSubCase(c, "TEE_MaskPanics() and gpd.tee.maskState");
+
+	if (ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 2, &state)))
+		ADBG_EXPECT_TRUE(c, !state);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1, &state)))
+		ADBG_EXPECT_TRUE(c, state);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 2, &state)))
+		ADBG_EXPECT_TRUE(c, state);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state)))
+		ADBG_EXPECT_TRUE(c, !state);
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4026_cipher_init(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t iv[16] = { };
+	TEE_OperationHandle cbc = TEE_HANDLE_NULL;
+	TEE_OperationHandle ecb = TEE_HANDLE_NULL;
+	bool state = false;
+
+	Do_ADBG_BeginSubCase(c, "TEE_CipherInit_PS()");
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1, &state)))
+		goto out;
+
+	if (!ps_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, TEE_MODE_ENCRYPT, 128, 128,
+		       &cbc) ||
+	    !ps_aes_op(c, s, TEE_ALG_AES_ECB_NOPAD, TEE_MODE_ENCRYPT, 128, 128,
+		       &ecb))
+		goto out;
+
+	/* An IV of the wrong length, or an IV for ECB */
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_IV,
+				ta_crypt_cmd_cipher_init_ps(s, cbc, iv, 8));
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_IV,
+				ta_crypt_cmd_cipher_init_ps(s, ecb, iv,
+							    sizeof(iv)));
+
+	/* The operations can still be initialized */
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_cipher_init_ps(s, cbc, iv,
+								sizeof(iv)));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_cipher_init_ps(s, ecb, NULL,
+								0));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4026_copy_operation(ADBG_Case_t *c, TEEC_Session *s)
+{
+	TEE_OperationHandle src = TEE_HANDLE_NULL;
+	TEE_OperationHandle src256 = TEE_HANDLE_NULL;
+	TEE_OperationHandle other_alg = TEE_HANDLE_NULL;
+	TEE_OperationHandle other_mode = TEE_HANDLE_NULL;
+	TEE_OperationHandle same = TEE_HANDLE_NULL;
+	bool state = false;
+
+	Do_ADBG_BeginSubCase(c, "TEE_CopyOperation_PS()");
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1, &state)))
+		goto out;
+
+	if (!ps_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, TEE_MODE_ENCRYPT, 128, 128,
+		       &src) ||
+	    !ps_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, TEE_MODE_ENCRYPT, 256, 256,
+		       &src256) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &other_alg,
+						TEE_ALG_AES_ECB_NOPAD,
+						TEE_MODE_ENCRYPT, 128)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &other_mode,
+						TEE_ALG_AES_CBC_NOPAD,
+						TEE_MODE_DECRYPT, 128)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &same,
+						TEE_ALG_AES_CBC_NOPAD,
+						TEE_MODE_ENCRYPT, 128)))
+		goto out;
+
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_INVALID_ALG,
+				ta_crypt_cmd_copy_operation_ps(s, other_alg,
+							       src));
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_INVALID_MODE,
+				ta_crypt_cmd_copy_operation_ps(s, other_mode,
+							       src));
+	/* A 256-bit key does not fit an operation of at most 128 bits */
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_INVALID_SIZE,
+				ta_crypt_cmd_copy_operation_ps(s, same,
+							       src256));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_copy_operation_ps(s, same,
+								   src));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4026_ae_update_aad(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t nonce[12] = { };
+	static const uint8_t aad[16] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	bool state = false;
+
+	Do_ADBG_BeginSubCase(c, "TEE_AEUpdateAAD_PS()");
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_AES_CCM,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("AES-CCM not supported: skip subcase");
+		goto out;
+	}
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1, &state)))
+		goto out;
+
+	if (!ps_aes_op(c, s, TEE_ALG_AES_CCM, TEE_MODE_ENCRYPT, 128, 128, &op))
+		goto out;
+
+	/* CCM takes the AAD length up front; a 16-byte tag */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, op, nonce, sizeof(nonce), 16,
+				     sizeof(aad), 16)))
+		goto out;
+
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_ae_update_aad_ps(s, op, aad,
+								  sizeof(aad)));
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_AAD_LENGTH,
+				ta_crypt_cmd_ae_update_aad_ps(s, op, aad, 1));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4026_derive_key(ADBG_Case_t *c, TEEC_Session *s)
+{
+	const struct ecdh_invalid_curve_t *v = derive_key_ecdh_invalid_curve;
+	TEE_ObjectHandle key_handle = TEE_HANDLE_NULL;
+	TEE_ObjectHandle sv_handle = TEE_HANDLE_NULL;
+	TEE_ObjectHandle aes_handle = TEE_HANDLE_NULL;
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	size_t attr_count = 0;
+	bool state = false;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "TEE_DeriveKey_PS() with ECDH %s", v->name);
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s,
+					    TEE_ALG_ECDH_DERIVE_SHARED_SECRET,
+					    v->curve)) {
+		Do_ADBG_Log("ECDH %s not supported: skip subcase", v->name);
+		goto out;
+	}
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &op,
+					TEE_ALG_ECDH_DERIVE_SHARED_SECRET,
+					TEE_MODE_DERIVE, v->keysize)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+						       TEE_TYPE_ECDH_KEYPAIR,
+						       v->keysize,
+						       &key_handle)))
+		goto out;
+
+	xtest_add_attr_value(&attr_count, attrs, TEE_ATTR_ECC_CURVE, v->curve,
+			     0);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key_handle, v->keysize, attrs,
+					  attr_count)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, op, key_handle)))
+		goto out;
+
+	attr_count = 0;
+	xtest_add_attr(&attr_count, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_X,
+		       v->public_x, v->public_x_len);
+	xtest_add_attr(&attr_count, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_Y,
+		       v->public_y, v->public_y_len);
+
+	/* An invalid public key is reported, Panics masked or not */
+	for (n = 0; n < 2; n++) {
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_mask_panics(s, n, &state)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+						TEE_TYPE_GENERIC_SECRET,
+						v->secret_size, &sv_handle)))
+			goto out;
+
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_INVALID_PUBLIC_KEY,
+			ta_crypt_cmd_derive_key_ps(c, s, op, sv_handle, attrs,
+						   attr_count));
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, sv_handle));
+	}
+
+	/* The derived key object is not a generic secret */
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s, TEE_TYPE_AES, 256,
+						       &aes_handle)))
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_INVALID_ALG_2,
+			ta_crypt_cmd_derive_key_ps(c, s, op, aes_handle, attrs,
+						   attr_count));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4026(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	bool state = false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	test_4026_mask_state(c, &session);
+	test_4026_cipher_init(c, &session);
+	test_4026_copy_operation(c, &session);
+	test_4026_ae_update_aad(c, &session);
+	test_4026_derive_key(c, &session);
+
+	Do_ADBG_BeginSubCase(c, "Other _PS functions");
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 0,
+							     &state));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_ps_functions(&session));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 1,
+							     &state));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_ps_functions(&session));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	/* Without masking, a _PS function panics as the plain one does */
+	Do_ADBG_BeginSubCase(c, "_PS function with Panics not masked");
+	{
+		static const uint8_t iv[8] = { };
+		TEE_OperationHandle cbc = TEE_HANDLE_NULL;
+
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_mask_panics(&session, 0, &state)) &&
+		    ps_aes_op(c, &session, TEE_ALG_AES_CBC_NOPAD,
+			      TEE_MODE_ENCRYPT, 128, 128, &cbc))
+			ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+				ta_crypt_cmd_cipher_init_ps(&session, cbc, iv,
+							    sizeof(iv)));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4026, xtest_tee_test_4026,
+		 "GP v1.4 Panic masking and _PS functions");

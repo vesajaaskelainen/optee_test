@@ -77,6 +77,14 @@ TEEC_Result ta_crypt_cmd_derive_key(ADBG_Case_t *c,
 					   const TEE_Attribute *params,
 					   uint32_t paramCount);
 
+/* TEE_DeriveKey_PS(): returns its result */
+TEEC_Result ta_crypt_cmd_derive_key_ps(ADBG_Case_t *c,
+				       TEEC_Session *s,
+				       TEE_OperationHandle oph,
+				       TEE_ObjectHandle o,
+				       const TEE_Attribute *params,
+				       uint32_t paramCount);
+
 TEEC_Result ta_crypt_cmd_get_object_buffer_attribute(ADBG_Case_t *c,
 				    TEEC_Session *s,
 				    TEE_ObjectHandle o,
