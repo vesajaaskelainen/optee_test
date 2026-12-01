@@ -677,4 +677,30 @@
  * out	params[1].value.a = objectUsage
  */
 #define TA_CRYPT_CMD_GET_OBJECT_USAGE		86
+
+/*
+ * GP TEE Internal Core API v1.4 Panic masking (87 to 91 are used by
+ * other commands)
+ *
+ * TA_CRYPT_CMD_MASK_PANICS
+ * in	params[0].value.a: 0 unmask, 1 mask, 2 leave as is
+ * out	params[1].value.a: gpd.tee.maskState afterwards
+ */
+#define TA_CRYPT_CMD_MASK_PANICS		92
+
+/*
+ * The _PS variants of the commands with the same parameters, which return
+ * the result of the _PS function
+ */
+#define TA_CRYPT_CMD_CIPHER_INIT_PS		93
+#define TA_CRYPT_CMD_COPY_OPERATION_PS		94
+#define TA_CRYPT_CMD_DERIVE_KEY_PS		95
+#define TA_CRYPT_CMD_AE_UPDATE_AAD_PS		96
+
+/*
+ * Call TEE_DigestUpdate_PS(), TEE_ResetOperation_PS(), TEE_MACInit_PS(),
+ * TEE_MACUpdate_PS(), TEE_GenerateRandom_PS(), TEE_GetSystemTime_PS() and
+ * TEE_GetREETime_PS() on valid arguments, and return the first error.
+ */
+#define TA_CRYPT_CMD_PS_FUNCTIONS		97
 #endif /*TA_CRYPT_H */

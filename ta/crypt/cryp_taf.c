@@ -698,6 +698,156 @@ TEE_Result ta_entry_derive_key(uint32_t param_type, TEE_Param params[4])
 	return TEE_SUCCESS;
 }
 
+TEE_Result ta_entry_mask_panics(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_Result res = TEE_ERROR_GENERIC;
+	bool state = false;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_VALUE_OUTPUT, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE));
+
+	if (params[0].value.a < 2) {
+		res = TEE_MaskPanics(params[0].value.a);
+		if (res)
+			return res;
+	}
+
+	res = TEE_GetPropertyAsBool(TEE_PROPSET_TEE_IMPLEMENTATION,
+				    "gpd.tee.maskState", &state);
+	if (res)
+		return res;
+
+	params[1].value.a = state;
+	return TEE_SUCCESS;
+}
+
+TEE_Result ta_entry_cipher_init_ps(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+	void *buffer = NULL;
+	size_t size = 0;
+
+	if (param_type == TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
+					  TEE_PARAM_TYPE_MEMREF_INPUT,
+					  TEE_PARAM_TYPE_NONE,
+					  TEE_PARAM_TYPE_NONE)) {
+		buffer = params[1].memref.buffer;
+		size = params[1].memref.size;
+	} else if (param_type != TEE_PARAM_TYPES(TEE_PARAM_TYPE_VALUE_INPUT,
+						 TEE_PARAM_TYPE_NONE,
+						 TEE_PARAM_TYPE_NONE,
+						 TEE_PARAM_TYPE_NONE)) {
+		return TEE_ERROR_BAD_PARAMETERS;
+	}
+
+	return TEE_CipherInit_PS(op, buffer, size);
+}
+
+TEE_Result ta_entry_copy_operation_ps(uint32_t param_type,
+				      TEE_Param params[4])
+{
+	TEE_OperationHandle dst = op_handle_lookup(params[0].value.a);
+	TEE_OperationHandle src = op_handle_lookup(params[0].value.b);
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE));
+
+	return TEE_CopyOperation_PS(dst, src);
+}
+
+TEE_Result ta_entry_derive_key_ps(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+	TEE_ObjectHandle key = obj_handle_lookup(params[0].value.b);
+	TEE_Result res = TEE_ERROR_GENERIC;
+	TEE_Attribute *attrs = NULL;
+	uint32_t attr_count = 0;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE));
+
+	res = unpack_attrs(params[1].memref.buffer, params[1].memref.size,
+			   &attrs, &attr_count);
+	if (res != TEE_SUCCESS)
+		return res;
+
+	res = TEE_DeriveKey_PS(op, attrs, attr_count, key);
+	TEE_Free(attrs);
+	return res;
+}
+
+TEE_Result ta_entry_ae_update_aad_ps(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE));
+
+	return TEE_AEUpdateAAD_PS(op, params[1].memref.buffer,
+				  params[1].memref.size);
+}
+
+TEE_Result ta_entry_ps_functions(uint32_t param_type,
+				 TEE_Param params[4] __unused)
+{
+	static const uint8_t msg[] = "abc";
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint8_t buf[32] = { };
+	TEE_Time t = { };
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE,
+			   TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE));
+
+	res = TEE_AllocateOperation(&op, TEE_ALG_SHA256, TEE_MODE_DIGEST, 0);
+	if (res)
+		return res;
+	res = TEE_DigestUpdate_PS(op, msg, sizeof(msg) - 1);
+	if (!res)
+		res = TEE_ResetOperation_PS(op);
+	TEE_FreeOperation(op);
+	op = TEE_HANDLE_NULL;
+	if (res)
+		return res;
+
+	res = TEE_AllocateOperation(&op, TEE_ALG_HMAC_SHA256, TEE_MODE_MAC,
+				    256);
+	if (res)
+		return res;
+	res = TEE_AllocateTransientObject(TEE_TYPE_HMAC_SHA256, 256, &key);
+	if (!res)
+		res = TEE_GenerateKey(key, 256, NULL, 0);
+	if (!res)
+		res = TEE_SetOperationKey(op, key);
+	if (!res)
+		res = TEE_MACInit_PS(op, NULL, 0);
+	if (!res)
+		res = TEE_MACUpdate_PS(op, msg, sizeof(msg) - 1);
+	TEE_FreeTransientObject(key);
+	TEE_FreeOperation(op);
+	if (res)
+		return res;
+
+	res = TEE_GenerateRandom_PS(buf, sizeof(buf));
+	if (res)
+		return res;
+
+	res = TEE_GetSystemTime_PS(&t);
+	if (res)
+		return res;
+
+	return TEE_GetREETime_PS(&t);
+}
+
 TEE_Result ta_entry_random_number_generate(uint32_t param_type,
 					   TEE_Param params[4])
 {

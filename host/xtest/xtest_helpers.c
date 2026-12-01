@@ -296,10 +296,11 @@ TEEC_Result ta_crypt_cmd_free_transient_object(ADBG_Case_t *c, TEEC_Session *s,
 	return res;
 }
 
-TEEC_Result ta_crypt_cmd_derive_key(ADBG_Case_t *c, TEEC_Session *s,
-				    TEE_OperationHandle oph, TEE_ObjectHandle o,
-				    const TEE_Attribute *params,
-				    uint32_t paramCount)
+static TEEC_Result derive_key_cmd(ADBG_Case_t *c, TEEC_Session *s,
+				  uint32_t cmd, TEE_OperationHandle oph,
+				  TEE_ObjectHandle o,
+				  const TEE_Attribute *params,
+				  uint32_t paramCount)
 {
 	TEEC_Result res = TEEC_ERROR_GENERIC;
 	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
@@ -325,11 +326,30 @@ TEEC_Result ta_crypt_cmd_derive_key(ADBG_Case_t *c, TEEC_Session *s,
 					 TEEC_MEMREF_TEMP_INPUT, TEEC_NONE,
 					 TEEC_NONE);
 
-	res = TEEC_InvokeCommand(s, TA_CRYPT_CMD_DERIVE_KEY, &op, &ret_orig);
+	res = TEEC_InvokeCommand(s, cmd, &op, &ret_orig);
 	ADBG_EXPECT_TRUE(c, check_error_origin(c, res, ret_orig));
 
 	free(buf);
 	return res;
+}
+
+TEEC_Result ta_crypt_cmd_derive_key(ADBG_Case_t *c, TEEC_Session *s,
+				    TEE_OperationHandle oph, TEE_ObjectHandle o,
+				    const TEE_Attribute *params,
+				    uint32_t paramCount)
+{
+	return derive_key_cmd(c, s, TA_CRYPT_CMD_DERIVE_KEY, oph, o, params,
+			      paramCount);
+}
+
+TEEC_Result ta_crypt_cmd_derive_key_ps(ADBG_Case_t *c, TEEC_Session *s,
+				       TEE_OperationHandle oph,
+				       TEE_ObjectHandle o,
+				       const TEE_Attribute *params,
+				       uint32_t paramCount)
+{
+	return derive_key_cmd(c, s, TA_CRYPT_CMD_DERIVE_KEY_PS, oph, o, params,
+			      paramCount);
 }
 
 TEEC_Result ta_crypt_cmd_get_object_buffer_attribute(ADBG_Case_t *c,
