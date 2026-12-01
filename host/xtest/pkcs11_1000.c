@@ -7590,6 +7590,11 @@ static struct {
 	RSA_OAEP_CRYPT_TEST("RSA-OAEP/SHA512/label", 2048, CKM_SHA512,
 			    CKG_MGF1_SHA512, rsa_oaep_label,
 			    sizeof(rsa_oaep_label)),
+	RSA_OAEP_CRYPT_TEST("RSA-OAEP/SHA256/MGF1-SHA1", 1024, CKM_SHA256,
+			    CKG_MGF1_SHA1, NULL, 0),
+	RSA_OAEP_CRYPT_TEST("RSA-OAEP/SHA1/MGF1-SHA512/label", 1024,
+			    CKM_SHA_1, CKG_MGF1_SHA512, rsa_oaep_label,
+			    sizeof(rsa_oaep_label)),
 #endif
 };
 
@@ -7870,6 +7875,18 @@ static int test_rsa_oaep_operations(ADBG_Case_t *c,
 	if (!ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID, rv))
 		goto err_destr_obj;
 
+	/* So is an unknown mask generation function */
+	oaep_params.hashAlg = CKM_SHA256;
+	oaep_params.mgf = 0x100;
+
+	rv = C_EncryptInit(session, &crypt_mechanism, public_key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID, rv))
+		goto err_destr_obj;
+
+	rv = C_DecryptInit(session, &crypt_mechanism, private_key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID, rv))
+		goto err_destr_obj;
+
 	rv = C_DestroyObject(session, private_key);
 	if (!ADBG_EXPECT_CK_OK(c, rv))
 		goto err_destr_pub_obj;
@@ -7891,6 +7908,142 @@ err:
 
 	return 0;
 }
+
+#ifndef CFG_CRYPTO_SE05X
+/*
+ * OAEP with SHA-256 and MGF1 SHA-1: decrypt a known answer vector, check
+ * that the MGF1 hash is not replaced by the OAEP hash, and decrypt what
+ * the token encrypts with the same parameters.
+ */
+static int test_rsa_oaep_mgf1_kat(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_RV rv = CKR_GENERAL_ERROR;
+	CK_OBJECT_HANDLE public_key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE private_key = CK_INVALID_HANDLE;
+	CK_RSA_PKCS_OAEP_PARAMS oaep_params = {
+		CKM_SHA256, CKG_MGF1_SHA1, CKZ_DATA_SPECIFIED, NULL, 0
+	};
+	CK_MECHANISM mechanism = {
+		CKM_RSA_PKCS_OAEP, &oaep_params, sizeof(oaep_params)
+	};
+	CK_ATTRIBUTE public_key_template[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PUBLIC_KEY },
+		  sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_RSA }, sizeof(CK_KEY_TYPE) },
+		{ CKA_ENCRYPT, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsaes_oaep_vect3_modulus,
+		  sizeof(ac_rsaes_oaep_vect3_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_pub_exp,
+		  sizeof(ac_rsaes_oaep_vect3_pub_exp) },
+	};
+	CK_ATTRIBUTE private_key_template[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PRIVATE_KEY },
+		  sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_RSA }, sizeof(CK_KEY_TYPE) },
+		{ CKA_DECRYPT, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsaes_oaep_vect3_modulus,
+		  sizeof(ac_rsaes_oaep_vect3_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_pub_exp,
+		  sizeof(ac_rsaes_oaep_vect3_pub_exp) },
+		{ CKA_PRIVATE_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_priv_exp,
+		  sizeof(ac_rsaes_oaep_vect3_priv_exp) },
+		{ CKA_PRIME_1, (CK_VOID_PTR)ac_rsaes_oaep_vect3_prime1,
+		  sizeof(ac_rsaes_oaep_vect3_prime1) },
+		{ CKA_PRIME_2, (CK_VOID_PTR)ac_rsaes_oaep_vect3_prime2,
+		  sizeof(ac_rsaes_oaep_vect3_prime2) },
+		{ CKA_EXPONENT_1, (CK_VOID_PTR)ac_rsaes_oaep_vect3_exp1,
+		  sizeof(ac_rsaes_oaep_vect3_exp1) },
+		{ CKA_EXPONENT_2, (CK_VOID_PTR)ac_rsaes_oaep_vect3_exp2,
+		  sizeof(ac_rsaes_oaep_vect3_exp2) },
+		{ CKA_COEFFICIENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_coeff,
+		  sizeof(ac_rsaes_oaep_vect3_coeff) },
+	};
+	uint8_t ciphertext[sizeof(ac_rsaes_oaep_vect3_modulus)] = { };
+	CK_ULONG ciphertext_len = sizeof(ciphertext);
+	uint8_t plaintext[sizeof(ac_rsaes_oaep_vect3_modulus)] = { };
+	CK_ULONG plaintext_len = sizeof(plaintext);
+	int ret = 0;
+
+	Do_ADBG_BeginSubCase(c, "RSA-OAEP/SHA256/MGF1-SHA1 known answer");
+
+	rv = C_CreateObject(session, public_key_template,
+			    ARRAY_SIZE(public_key_template), &public_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_CreateObject(session, private_key_template,
+			    ARRAY_SIZE(private_key_template), &private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DecryptInit(session, &mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_out,
+		       sizeof(ac_rsaes_oaep_vect3_out), plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_CK_OK(c, rv) ||
+	    !ADBG_EXPECT_BUFFER(c, ac_rsaes_oaep_vect3_ptx,
+				sizeof(ac_rsaes_oaep_vect3_ptx), plaintext,
+				plaintext_len))
+		goto out;
+
+	/*
+	 * The vector does not decrypt with MGF1 SHA-256. The TA does not yet
+	 * tell a padding error from a length error: accept both codes.
+	 */
+	oaep_params.mgf = CKG_MGF1_SHA256;
+	plaintext_len = sizeof(plaintext);
+
+	rv = C_DecryptInit(session, &mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_out,
+		       sizeof(ac_rsaes_oaep_vect3_out), plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_TRUE(c, rv == CKR_ENCRYPTED_DATA_INVALID ||
+			      rv == CKR_ENCRYPTED_DATA_LEN_RANGE))
+		goto out;
+
+	/* What the token encrypts decrypts with the checked parameters */
+	oaep_params.mgf = CKG_MGF1_SHA1;
+	plaintext_len = sizeof(plaintext);
+
+	rv = C_EncryptInit(session, &mechanism, public_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Encrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_ptx,
+		       sizeof(ac_rsaes_oaep_vect3_ptx), ciphertext,
+		       &ciphertext_len);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_DecryptInit(session, &mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, ciphertext, ciphertext_len, plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_CK_OK(c, rv) ||
+	    !ADBG_EXPECT_BUFFER(c, ac_rsaes_oaep_vect3_ptx,
+				sizeof(ac_rsaes_oaep_vect3_ptx), plaintext,
+				plaintext_len))
+		goto out;
+
+	ret = 1;
+out:
+	if (private_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, private_key));
+	if (public_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, public_key));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	return ret;
+}
+#endif
 
 static void xtest_pkcs11_test_1023(ADBG_Case_t *c)
 {
@@ -7922,6 +8075,11 @@ static void xtest_pkcs11_test_1023(ADBG_Case_t *c)
 	if (!ADBG_EXPECT_CK_OK(c, rv))
 		goto out;
 
+#ifndef CFG_CRYPTO_SE05X
+	ret = test_rsa_oaep_mgf1_kat(c, session);
+	if (!ret)
+		goto out;
+#endif
 	ret = test_rsa_oaep_operations(c, session, "RSA-1024", 1024);
 	if (!ret)
 		goto out;
