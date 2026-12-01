@@ -9151,6 +9151,205 @@ out:
 	return rv;
 }
 
+#ifndef CFG_CRYPTO_SE05X
+/*
+ * RSA AES key wrap with an OAEP label and MGF1 SHA-1: unwrap a key that
+ * OpenSSL wrapped, check that the label and the MGF1 hash count, and
+ * that the token wraps with them too.
+ */
+static CK_RV test_rsa_aes_wrap_oaep_params(ADBG_Case_t *c,
+					   CK_SESSION_HANDLE session)
+{
+	CK_RV rv = CKR_GENERAL_ERROR;
+	CK_OBJECT_HANDLE public_key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE private_key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE unwrapped_key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_RSA_PKCS_OAEP_PARAMS oaep_params = {
+		CKM_SHA256, CKG_MGF1_SHA1, CKZ_DATA_SPECIFIED,
+		rsa_oaep_label, sizeof(rsa_oaep_label),
+	};
+	CK_RSA_AES_KEY_WRAP_PARAMS rsa_aes_params = { 256, &oaep_params };
+	CK_MECHANISM mechanism = {
+		CKM_RSA_AES_KEY_WRAP, &rsa_aes_params, sizeof(rsa_aes_params),
+	};
+	CK_ATTRIBUTE public_key_template[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PUBLIC_KEY },
+		  sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_RSA }, sizeof(CK_KEY_TYPE) },
+		{ CKA_WRAP, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsaes_oaep_vect3_modulus,
+		  sizeof(ac_rsaes_oaep_vect3_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_pub_exp,
+		  sizeof(ac_rsaes_oaep_vect3_pub_exp) },
+	};
+	CK_ATTRIBUTE private_key_template[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PRIVATE_KEY },
+		  sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_RSA }, sizeof(CK_KEY_TYPE) },
+		{ CKA_UNWRAP, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsaes_oaep_vect3_modulus,
+		  sizeof(ac_rsaes_oaep_vect3_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_pub_exp,
+		  sizeof(ac_rsaes_oaep_vect3_pub_exp) },
+		{ CKA_PRIVATE_EXPONENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_priv_exp,
+		  sizeof(ac_rsaes_oaep_vect3_priv_exp) },
+		{ CKA_PRIME_1, (CK_VOID_PTR)ac_rsaes_oaep_vect3_prime1,
+		  sizeof(ac_rsaes_oaep_vect3_prime1) },
+		{ CKA_PRIME_2, (CK_VOID_PTR)ac_rsaes_oaep_vect3_prime2,
+		  sizeof(ac_rsaes_oaep_vect3_prime2) },
+	};
+	CK_ATTRIBUTE key_template[] = {
+		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_SECRET_KEY },
+		  sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &(CK_KEY_TYPE) { CKK_GENERIC_SECRET },
+		  sizeof(CK_KEY_TYPE) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+	};
+	uint8_t value[sizeof(pkcs11_rsa_aes_oaep_label_target_key)] = { };
+	CK_ATTRIBUTE get_value[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	uint8_t wrapped[sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key)] = { };
+	CK_ULONG wrapped_len = sizeof(wrapped);
+	const size_t rsa_size = sizeof(ac_rsaes_oaep_vect3_modulus);
+
+	Do_ADBG_BeginSubCase(c, "RSA AES key wrap with OAEP label and MGF1 SHA-1");
+
+	rv = C_CreateObject(session, public_key_template,
+			    ARRAY_SIZE(public_key_template), &public_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_CreateObject(session, private_key_template,
+			    ARRAY_SIZE(private_key_template), &private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key),
+			 key_template, ARRAY_SIZE(key_template),
+			 &unwrapped_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_GetAttributeValue(session, unwrapped_key, get_value,
+				 ARRAY_SIZE(get_value));
+	if (!ADBG_EXPECT_CK_OK(c, rv) ||
+	    !ADBG_EXPECT_BUFFER(c, pkcs11_rsa_aes_oaep_label_target_key,
+				sizeof(pkcs11_rsa_aes_oaep_label_target_key),
+				value, get_value[0].ulValueLen))
+		goto out;
+
+	/* Without the label, or with another MGF1 hash, it does not unwrap */
+	oaep_params.pSourceData = NULL;
+	oaep_params.ulSourceDataLen = 0;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key),
+			 key_template, ARRAY_SIZE(key_template), &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID, rv))
+		goto out;
+
+	oaep_params.pSourceData = rsa_oaep_label;
+	oaep_params.ulSourceDataLen = sizeof(rsa_oaep_label);
+	oaep_params.mgf = CKG_MGF1_SHA256;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key),
+			 key_template, ARRAY_SIZE(key_template), &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID, rv))
+		goto out;
+
+	/* Nor with another AES key size than the wrapped one */
+	oaep_params.mgf = CKG_MGF1_SHA1;
+	rsa_aes_params.ulAESKeyBits = 128;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key),
+			 key_template, ARRAY_SIZE(key_template), &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID, rv))
+		goto out;
+
+	rsa_aes_params.ulAESKeyBits = 256;
+
+	/* An RSA block then at least two KWP semiblocks */
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 rsa_size - 1, key_template, ARRAY_SIZE(key_template),
+			 &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE, rv))
+		goto out;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 rsa_size + 8, key_template, ARRAY_SIZE(key_template),
+			 &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE, rv))
+		goto out;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key,
+			 (CK_BYTE_PTR)pkcs11_rsa_aes_oaep_label_wrapped_key,
+			 sizeof(pkcs11_rsa_aes_oaep_label_wrapped_key) - 1,
+			 key_template, ARRAY_SIZE(key_template), &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE, rv))
+		goto out;
+
+	/* What the token wraps needs the label too */
+	rv = C_WrapKey(session, &mechanism, public_key, unwrapped_key,
+		       wrapped, &wrapped_len);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	oaep_params.pSourceData = NULL;
+	oaep_params.ulSourceDataLen = 0;
+
+	rv = C_UnwrapKey(session, &mechanism, private_key, wrapped,
+			 wrapped_len, key_template, ARRAY_SIZE(key_template),
+			 &key);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID, rv))
+		goto out;
+
+	oaep_params.pSourceData = rsa_oaep_label;
+	oaep_params.ulSourceDataLen = sizeof(rsa_oaep_label);
+
+	rv = C_UnwrapKey(session, &mechanism, private_key, wrapped,
+			 wrapped_len, key_template, ARRAY_SIZE(key_template),
+			 &key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	memset(value, 0, sizeof(value));
+	get_value[0].ulValueLen = sizeof(value);
+	rv = C_GetAttributeValue(session, key, get_value,
+				 ARRAY_SIZE(get_value));
+	if (!ADBG_EXPECT_CK_OK(c, rv) ||
+	    !ADBG_EXPECT_BUFFER(c, pkcs11_rsa_aes_oaep_label_target_key,
+				sizeof(pkcs11_rsa_aes_oaep_label_target_key),
+				value, get_value[0].ulValueLen))
+		goto out;
+
+	rv = CKR_OK;
+out:
+	if (key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	if (unwrapped_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, unwrapped_key));
+	if (private_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, private_key));
+	if (public_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, public_key));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	return rv;
+}
+#endif
+
 static void xtest_pkcs11_test_1026(ADBG_Case_t *c)
 {
 	CK_RV rv = CKR_GENERAL_ERROR;
@@ -9259,6 +9458,10 @@ out:
 	if (private_key != CK_INVALID_HANDLE)
 		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, private_key));
 	Do_ADBG_EndSubCase(c, NULL);
+
+#ifndef CFG_CRYPTO_SE05X
+	test_rsa_aes_wrap_oaep_params(c, session);
+#endif
 close_session:
 	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
 close_lib:
