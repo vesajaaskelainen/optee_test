@@ -80,6 +80,7 @@ endif
 
 ifeq ($(CFG_PKCS11_TA),y)
 srcs += pkcs11_1000.c
+srcs += pkcs11_helpers.c
 LOCAL_CFLAGS += -DCFG_PKCS11_TA
 LOCAL_SHARED_LIBRARIES += libckteec
 endif
