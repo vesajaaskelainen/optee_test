@@ -7926,6 +7926,7 @@ static int test_rsa_oaep_mgf1_kat(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 	CK_MECHANISM mechanism = {
 		CKM_RSA_PKCS_OAEP, &oaep_params, sizeof(oaep_params)
 	};
+	CK_MECHANISM pkcs1_mechanism = { CKM_RSA_PKCS, NULL, 0 };
 	CK_ATTRIBUTE public_key_template[] = {
 		{ CKA_CLASS, &(CK_OBJECT_CLASS) { CKO_PUBLIC_KEY },
 		  sizeof(CK_OBJECT_CLASS) },
@@ -7958,7 +7959,7 @@ static int test_rsa_oaep_mgf1_kat(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 		{ CKA_COEFFICIENT, (CK_VOID_PTR)ac_rsaes_oaep_vect3_coeff,
 		  sizeof(ac_rsaes_oaep_vect3_coeff) },
 	};
-	uint8_t ciphertext[sizeof(ac_rsaes_oaep_vect3_modulus)] = { };
+	uint8_t ciphertext[sizeof(ac_rsaes_oaep_vect3_modulus) + 1] = { };
 	CK_ULONG ciphertext_len = sizeof(ciphertext);
 	uint8_t plaintext[sizeof(ac_rsaes_oaep_vect3_modulus)] = { };
 	CK_ULONG plaintext_len = sizeof(plaintext);
@@ -7989,10 +7990,7 @@ static int test_rsa_oaep_mgf1_kat(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 				plaintext_len))
 		goto out;
 
-	/*
-	 * The vector does not decrypt with MGF1 SHA-256. The TA does not yet
-	 * tell a padding error from a length error: accept both codes.
-	 */
+	/* The vector does not decrypt with MGF1 SHA-256 */
 	oaep_params.mgf = CKG_MGF1_SHA256;
 	plaintext_len = sizeof(plaintext);
 
@@ -8003,8 +8001,48 @@ static int test_rsa_oaep_mgf1_kat(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 	rv = C_Decrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_out,
 		       sizeof(ac_rsaes_oaep_vect3_out), plaintext,
 		       &plaintext_len);
-	if (!ADBG_EXPECT_TRUE(c, rv == CKR_ENCRYPTED_DATA_INVALID ||
-			      rv == CKR_ENCRYPTED_DATA_LEN_RANGE))
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID, rv))
+		goto out;
+
+	/* A ciphertext is exactly the size of the modulus */
+	oaep_params.mgf = CKG_MGF1_SHA1;
+	plaintext_len = sizeof(plaintext);
+
+	rv = C_DecryptInit(session, &mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_out,
+		       sizeof(ac_rsaes_oaep_vect3_out) - 1, plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE, rv))
+		goto out;
+
+	memcpy(ciphertext, ac_rsaes_oaep_vect3_out,
+	       sizeof(ac_rsaes_oaep_vect3_out));
+	ciphertext[sizeof(ac_rsaes_oaep_vect3_out)] = 0;
+	plaintext_len = sizeof(plaintext);
+
+	rv = C_DecryptInit(session, &mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, ciphertext, sizeof(ciphertext), plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE, rv))
+		goto out;
+
+	/* Nor is the OAEP vector a valid PKCS #1 v1.5 ciphertext */
+	plaintext_len = sizeof(plaintext);
+
+	rv = C_DecryptInit(session, &pkcs1_mechanism, private_key);
+	if (!ADBG_EXPECT_CK_OK(c, rv))
+		goto out;
+
+	rv = C_Decrypt(session, (CK_BYTE_PTR)ac_rsaes_oaep_vect3_out,
+		       sizeof(ac_rsaes_oaep_vect3_out), plaintext,
+		       &plaintext_len);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID, rv))
 		goto out;
 
 	/* What the token encrypts decrypts with the checked parameters */
