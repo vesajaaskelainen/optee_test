@@ -695,4 +695,20 @@
  * out	params[2].value.a: 1 if the returned handle is TEE_HANDLE_NULL
  */
 #define TA_CRYPT_CMD_OPEN_PERSISTENT_OBJECT	88
+
+/*
+ * The _PS variants of the commands with the same parameters, which return
+ * the result of the _PS function
+ */
+#define TA_CRYPT_CMD_CIPHER_INIT_PS		89
+#define TA_CRYPT_CMD_COPY_OPERATION_PS		90
+#define TA_CRYPT_CMD_DERIVE_KEY_PS		91
+#define TA_CRYPT_CMD_AE_UPDATE_AAD_PS		92
+
+/*
+ * Call TEE_DigestUpdate_PS(), TEE_ResetOperation_PS(), TEE_MACInit_PS(),
+ * TEE_MACUpdate_PS(), TEE_GenerateRandom_PS(), TEE_GetSystemTime_PS() and
+ * TEE_GetREETime_PS() on valid arguments, and return the first error.
+ */
+#define TA_CRYPT_CMD_PS_FUNCTIONS		93
 #endif /*TA_CRYPT_H */
