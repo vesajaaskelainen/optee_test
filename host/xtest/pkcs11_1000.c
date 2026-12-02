@@ -11414,3 +11414,371 @@ out_unsetenv:
 
 ADBG_CASE_DEFINE(pkcs11, 1034, xtest_pkcs11_test_1034,
 		 "PKCS11: Context authentication with ACL identity");
+
+/*
+ * CKM_AES_CBC_PAD, AES-128 with the zero key and IV (cktest_aes128_key,
+ * cktest_aes128_iv), expected values computed with OpenSSL 3.5.
+ */
+static CK_MECHANISM cktest_aes_cbc_pad_mechanism = {
+	CKM_AES_CBC_PAD,
+	(CK_BYTE_PTR)cktest_aes128_iv, sizeof(cktest_aes128_iv),
+};
+
+static CK_BBOOL cktest_cbc_pad_true = CK_TRUE;
+static CK_BBOOL cktest_cbc_pad_false = CK_FALSE;
+static CK_OBJECT_CLASS cktest_cbc_pad_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_cbc_pad_generic = CKK_GENERIC_SECRET;
+
+/* The token keeps data and key encryption keys apart */
+static CK_ATTRIBUTE cktest_aes_cbc_pad_key[] = {
+	CKTEST_AES_KEY,
+	{ CKA_ENCRYPT, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+	{ CKA_DECRYPT, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+};
+
+static CK_ATTRIBUTE cktest_aes_cbc_pad_wrap_key[] = {
+	CKTEST_AES_KEY,
+	{ CKA_WRAP, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+	{ CKA_UNWRAP, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+};
+
+/* Bytes 0x00 to 0x2c: the first 32 bytes are the whole block case */
+static const uint8_t cbc_pad_ptx[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2a, 0x2b, 0x2c,
+};
+
+/* 45 bytes: 3 bytes of padding */
+static const uint8_t cbc_pad_ctx45[] = {
+	0x7a, 0xca, 0x0f, 0xd9, 0xbc, 0xd6, 0xec, 0x7c,
+	0x9f, 0x97, 0x46, 0x66, 0x16, 0xe6, 0xa2, 0x82,
+	0xec, 0xc9, 0xb0, 0x0f, 0xdb, 0x4e, 0x6b, 0x30,
+	0xe0, 0xa7, 0xfc, 0xf1, 0xc0, 0x8a, 0x89, 0x2c,
+	0x31, 0x86, 0x73, 0x39, 0xef, 0xb8, 0x68, 0x7c,
+	0xc0, 0x0a, 0x4a, 0x7a, 0xf0, 0xd9, 0xb4, 0x42,
+};
+
+/* 32 bytes: a whole block of padding */
+static const uint8_t cbc_pad_ctx32[] = {
+	0x7a, 0xca, 0x0f, 0xd9, 0xbc, 0xd6, 0xec, 0x7c,
+	0x9f, 0x97, 0x46, 0x66, 0x16, 0xe6, 0xa2, 0x82,
+	0xec, 0xc9, 0xb0, 0x0f, 0xdb, 0x4e, 0x6b, 0x30,
+	0xe0, 0xa7, 0xfc, 0xf1, 0xc0, 0x8a, 0x89, 0x2c,
+	0xf7, 0x06, 0x7e, 0x0d, 0x72, 0x37, 0x94, 0xcf,
+	0xff, 0x7c, 0x02, 0xbe, 0x3e, 0xe0, 0xea, 0x69,
+};
+
+/* Decrypts to 16 zero bytes: a padding byte of zero */
+static const uint8_t cbc_pad_bad[] = {
+	0x66, 0xe9, 0x4b, 0xd4, 0xef, 0x8a, 0x2c, 0x3b,
+	0x88, 0x4c, 0xfa, 0x59, 0xca, 0x34, 0x2b, 0x2e,
+};
+
+static void cbc_pad_oneshot(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			    CK_OBJECT_HANDLE key, size_t ptx_len,
+			    const uint8_t *ctx, size_t ctx_len)
+{
+	uint8_t out[64] = { };
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "One-shot, %zu bytes", ptx_len);
+
+	/* The size query gives the padded length */
+	if (!ADBG_EXPECT_CK_OK(c, C_EncryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cbc_pad_ptx,
+					     ptx_len, NULL, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, ctx_len))
+		goto out;
+	len = sizeof(out);
+	if (!ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cbc_pad_ptx,
+					     ptx_len, out, &len)) ||
+	    !ADBG_EXPECT_BUFFER(c, ctx, ctx_len, out, len))
+		goto out;
+
+	/* The size query gives at most the ciphertext length minus one */
+	len = 0;
+	memset(out, 0, sizeof(out));
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Decrypt(session, (void *)ctx, ctx_len,
+					     NULL, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, >=, ptx_len) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, <, ctx_len))
+		goto out;
+	if (ADBG_EXPECT_CK_OK(c, C_Decrypt(session, (void *)ctx, ctx_len, out,
+					    &len)))
+		ADBG_EXPECT_BUFFER(c, cbc_pad_ptx, ptx_len, out, len);
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cbc_pad_multipart(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			      CK_OBJECT_HANDLE key)
+{
+	/* Chunks across the block boundaries */
+	static const size_t enc_chunks[] = { 7, 20, 18 };
+	static const size_t dec_chunks[] = { 5, 30, 13 };
+	uint8_t out[64] = { };
+	size_t off = 0;
+	size_t pos = 0;
+	CK_ULONG len = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "Multi-part");
+
+	if (!ADBG_EXPECT_CK_OK(c, C_EncryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)))
+		goto out;
+	for (n = 0; n < ARRAY_SIZE(enc_chunks); n++) {
+		len = sizeof(out) - off;
+		if (!ADBG_EXPECT_CK_OK(c,
+			C_EncryptUpdate(session, (void *)(cbc_pad_ptx + pos),
+					enc_chunks[n], out + off, &len)))
+			goto out;
+		pos += enc_chunks[n];
+		off += len;
+	}
+	len = sizeof(out) - off;
+	if (!ADBG_EXPECT_CK_OK(c, C_EncryptFinal(session, out + off, &len)) ||
+	    !ADBG_EXPECT_BUFFER(c, cbc_pad_ctx45, sizeof(cbc_pad_ctx45), out,
+				off + len))
+		goto out;
+
+	off = 0;
+	pos = 0;
+	memset(out, 0, sizeof(out));
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)))
+		goto out;
+	for (n = 0; n < ARRAY_SIZE(dec_chunks); n++) {
+		len = sizeof(out) - off;
+		if (!ADBG_EXPECT_CK_OK(c,
+			C_DecryptUpdate(session,
+					(void *)(cbc_pad_ctx45 + pos),
+					dec_chunks[n], out + off, &len)))
+			goto out;
+		pos += dec_chunks[n];
+		off += len;
+	}
+	len = sizeof(out) - off;
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptFinal(session, out + off, &len)))
+		ADBG_EXPECT_BUFFER(c, cbc_pad_ptx, sizeof(cbc_pad_ptx), out,
+				   off + len);
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cbc_pad_invalid(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			    CK_OBJECT_HANDLE key)
+{
+	uint8_t out[64] = { };
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Invalid ciphertext");
+
+	/* Not a multiple of the block size */
+	len = sizeof(out);
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+				   C_Decrypt(session, (void *)cbc_pad_ctx45,
+					     sizeof(cbc_pad_ctx45) - 1, out,
+					     &len)))
+		goto out;
+
+	/* A wrong padding: the TA reports it and lives on */
+	len = sizeof(out);
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+				   C_Decrypt(session, (void *)cbc_pad_bad,
+					     sizeof(cbc_pad_bad), out, &len)))
+		goto out;
+
+	/* A multi-part ciphertext of a wrong total length */
+	len = sizeof(out);
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_DecryptUpdate(session,
+						  (void *)cbc_pad_ctx45,
+						  sizeof(cbc_pad_ctx45) - 1,
+						  out, &len)))
+		goto out;
+	len = sizeof(out);
+	if (!ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+				   C_DecryptFinal(session, out, &len)))
+		goto out;
+
+	/* The session still works */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+					       &cktest_aes_cbc_pad_mechanism,
+					       key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Decrypt(session, (void *)cbc_pad_ctx45,
+					    sizeof(cbc_pad_ctx45), out, &len)))
+		ADBG_EXPECT_BUFFER(c, cbc_pad_ptx, sizeof(cbc_pad_ptx), out,
+				   len);
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cbc_pad_wrap(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			 CK_OBJECT_HANDLE key)
+{
+	CK_OBJECT_HANDLE wrap_key = CK_INVALID_HANDLE;
+	/* 20 bytes: not a multiple of the block size */
+	CK_ATTRIBUTE secret_tmpl[] = {
+		{ CKA_CLASS, &cktest_cbc_pad_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_cbc_pad_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)cbc_pad_ptx, 20 },
+		{ CKA_EXTRACTABLE, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_cbc_pad_false, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE unwrap_tmpl[] = {
+		{ CKA_CLASS, &cktest_cbc_pad_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_cbc_pad_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_EXTRACTABLE, &cktest_cbc_pad_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_cbc_pad_false, sizeof(CK_BBOOL) },
+	};
+	CK_OBJECT_HANDLE secret = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE unwrapped = CK_INVALID_HANDLE;
+	uint8_t wrapped[32] = { };
+	uint8_t value[32] = { };
+	CK_ATTRIBUTE get_value[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Key wrap and unwrap");
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session,
+					cktest_aes_cbc_pad_wrap_key,
+					ARRAY_SIZE(cktest_aes_cbc_pad_wrap_key),
+					&wrap_key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, secret_tmpl,
+						 ARRAY_SIZE(secret_tmpl),
+						 &secret)))
+		goto out;
+
+	/* The size query gives the padded length */
+	if (!ADBG_EXPECT_CK_OK(c, C_WrapKey(session,
+					    &cktest_aes_cbc_pad_mechanism,
+					    wrap_key, secret, NULL, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, sizeof(wrapped)))
+		goto out;
+	if (!ADBG_EXPECT_CK_OK(c, C_WrapKey(session,
+					    &cktest_aes_cbc_pad_mechanism,
+					    wrap_key, secret, wrapped, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, sizeof(wrapped)))
+		goto out;
+
+	/*
+	 * The wrapped key is the padded encryption of its value: the data
+	 * key has the same value as the wrapping key.
+	 */
+	len = sizeof(value);
+	if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session,
+						&cktest_aes_cbc_pad_mechanism,
+						key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Decrypt(session, wrapped, sizeof(wrapped),
+					     value, &len)) ||
+	    !ADBG_EXPECT_BUFFER(c, cbc_pad_ptx, 20, value, len))
+		goto out;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_UnwrapKey(session,
+					      &cktest_aes_cbc_pad_mechanism,
+					      wrap_key, wrapped, sizeof(wrapped),
+					      unwrap_tmpl,
+					      ARRAY_SIZE(unwrap_tmpl),
+					      &unwrapped)))
+		goto out;
+	memset(value, 0, sizeof(value));
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, unwrapped,
+						     get_value,
+						     ARRAY_SIZE(get_value))))
+		ADBG_EXPECT_BUFFER(c, cbc_pad_ptx, 20, value,
+				   get_value[0].ulValueLen);
+
+	ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID,
+			      C_UnwrapKey(session,
+					  &cktest_aes_cbc_pad_mechanism,
+					  wrap_key,
+					  (void *)cbc_pad_bad,
+					  sizeof(cbc_pad_bad), unwrap_tmpl,
+					  ARRAY_SIZE(unwrap_tmpl),
+					  &unwrapped));
+	ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE,
+			      C_UnwrapKey(session,
+					  &cktest_aes_cbc_pad_mechanism,
+					  wrap_key,
+					  wrapped, sizeof(wrapped) - 1,
+					  unwrap_tmpl,
+					  ARRAY_SIZE(unwrap_tmpl),
+					  &unwrapped));
+out:
+	if (secret != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret));
+	if (wrap_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, wrap_key));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1037(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "Mechanism info");
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_AES_CBC_PAD,
+						    &info)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags &
+					     (CKF_ENCRYPT | CKF_DECRYPT |
+					      CKF_WRAP | CKF_UNWRAP), ==,
+					     CKF_ENCRYPT | CKF_DECRYPT |
+					     CKF_WRAP | CKF_UNWRAP);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session,
+						 cktest_aes_cbc_pad_key,
+						 ARRAY_SIZE(cktest_aes_cbc_pad_key),
+						 &key)))
+		goto out;
+
+	cbc_pad_oneshot(c, session, key, sizeof(cbc_pad_ptx), cbc_pad_ctx45,
+			sizeof(cbc_pad_ctx45));
+	cbc_pad_oneshot(c, session, key, 32, cbc_pad_ctx32,
+			sizeof(cbc_pad_ctx32));
+	cbc_pad_multipart(c, session, key);
+	cbc_pad_invalid(c, session, key);
+	cbc_pad_wrap(c, session, key);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1037, xtest_pkcs11_test_1037,
+		 "PKCS11: AES CBC with PKCS padding");
