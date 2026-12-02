@@ -1781,6 +1781,12 @@ static const struct xtest_mac_case mac_cases[] = {
 	XTEST_MAC_CASE(TEE_ALG_HMAC_SM3, TEE_TYPE_HMAC_SM3,
 		       mac_data_sm3_d32_key,
 		       13, mac_data_sm3_d32_in, mac_data_sm3_d32_out),
+	XTEST_MAC_CASE(TEE_ALG_POLY1305, TEE_TYPE_POLY1305,
+		       mac_data_poly1305_1_key,
+		       4, mac_data_poly1305_1_in, mac_data_poly1305_1_out),
+	XTEST_MAC_CASE(TEE_ALG_POLY1305, TEE_TYPE_POLY1305,
+		       mac_data_poly1305_2_key,
+		       17, mac_data_poly1305_2_in, mac_data_poly1305_2_out),
 };
 
 static void xtest_tee_test_4002(ADBG_Case_t *c)
@@ -1804,6 +1810,14 @@ static void xtest_tee_test_4002(ADBG_Case_t *c)
 		TEE_Attribute key_attr = { };
 		size_t key_size = 0;
 		size_t offs = 0;
+
+		if (mac_cases[n].algo == TEE_ALG_POLY1305 &&
+		    !ta_crypt_cmd_is_algo_supported(c, &session,
+						    TEE_ALG_POLY1305,
+						    TEE_CRYPTO_ELEMENT_NONE)) {
+			Do_ADBG_Log("Poly1305 not supported: skip subcase");
+			continue;
+		}
 
 		if (mac_cases[n].algo == TEE_ALG_HMAC_SM3 &&
 		    !ta_crypt_cmd_is_algo_supported(c, &session,
@@ -2800,6 +2814,23 @@ static const struct xtest_ciph_case ciph_cases[] = {
 	XTEST_CIPH_CASE(TEE_ALG_SM4_CBC_PKCS5, TEE_TYPE_SM4,
 			ciph_data_sm4_key1, ciph_data_128_iv1, 11,
 			ciph_data_in1, ciph_data_sm4_cbc_pkcs5_out1),
+
+	/* ChaCha20, keystream from block 0 */
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_1_key, ciph_data_chacha20_1_iv, 11,
+			ciph_data_chacha20_1_in, ciph_data_chacha20_1_out),
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_2_key, ciph_data_chacha20_2_iv, 64,
+			ciph_data_chacha20_2_in, ciph_data_chacha20_2_out),
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_3_key, ciph_data_chacha20_3_iv, 7,
+			ciph_data_chacha20_3_in, ciph_data_chacha20_3_out),
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_4_key, ciph_data_chacha20_4_iv, 33,
+			ciph_data_chacha20_4_in, ciph_data_chacha20_4_out),
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_5_key, ciph_data_chacha20_5_iv, 1,
+			ciph_data_chacha20_5_in, ciph_data_chacha20_5_out),
 };
 
 static void xtest_tee_test_4003(ADBG_Case_t *c)
@@ -2835,6 +2866,13 @@ static void xtest_tee_test_4003(ADBG_Case_t *c)
 			if (!ta_crypt_cmd_is_algo_supported(c, &session,
 				ciph_cases[n].algo, TEE_CRYPTO_ELEMENT_NONE)) {
 				Do_ADBG_Log("SM4 not supported: skip subcase");
+				continue;
+			}
+			break;
+		case TEE_ALG_CHACHA20:
+			if (!ta_crypt_cmd_is_algo_supported(c, &session,
+				ciph_cases[n].algo, TEE_CRYPTO_ELEMENT_NONE)) {
+				Do_ADBG_Log("ChaCha20 not supported: skip subcase");
 				continue;
 			}
 			break;
@@ -3085,6 +3123,21 @@ struct xtest_ae_case {
 
 
 
+#define XTEST_AE_CASE_CHACHA20_POLY1305(vect, aad_incr, in_incr, \
+					aad_array, ptx_array, ctx_array) \
+	{ TEE_ALG_CHACHA20_POLY1305, TEE_MODE_ENCRYPT, TEE_TYPE_CHACHA20, \
+	  ARRAY(ae_data_ ## vect ## _key), ARRAY(ae_data_ ## vect ## _nonce), \
+	  (aad_incr), aad_array(ae_data_ ## vect ## _aad), (in_incr), \
+	  ptx_array(ae_data_ ## vect ## _ptx), \
+	  ctx_array(ae_data_ ## vect ## _ctx), \
+	  ARRAY(ae_data_ ## vect ## _tag), __LINE__, 0 }, \
+	{ TEE_ALG_CHACHA20_POLY1305, TEE_MODE_DECRYPT, TEE_TYPE_CHACHA20, \
+	  ARRAY(ae_data_ ## vect ## _key), ARRAY(ae_data_ ## vect ## _nonce), \
+	  (aad_incr), aad_array(ae_data_ ## vect ## _aad), (in_incr), \
+	  ptx_array(ae_data_ ## vect ## _ptx), \
+	  ctx_array(ae_data_ ## vect ## _ctx), \
+	  ARRAY(ae_data_ ## vect ## _tag), __LINE__, 0 }
+
 static const struct xtest_ae_case ae_cases[] = {
 	XTEST_AE_CASE_AES_CCM(vect1, 3, 2),
 	XTEST_AE_CASE_AES_CCM(vect2, 7, 13),
@@ -3120,7 +3173,83 @@ static const struct xtest_ae_case ae_cases[] = {
 #include "aes_gcm_counter_overflow_test_encrypt.h"
 #include "aes_gcm_counter_overflow_test_decrypt.h"
 #include "aes_gcm_counter_overflow_test_corner.h"
+
+	XTEST_AE_CASE_CHACHA20_POLY1305(chachapoly_1, 5, 13, ARRAY, ARRAY,
+					ARRAY),
+	XTEST_AE_CASE_CHACHA20_POLY1305(chachapoly_2, 7, 0, ARRAY, NULL_ARRAY,
+					NULL_ARRAY),
+	XTEST_AE_CASE_CHACHA20_POLY1305(chachapoly_3, 0, 64, NULL_ARRAY,
+					ARRAY, ARRAY),
 };
+
+/*
+ * ChaCha20-Poly1305 as in RFC 8439 only: a 256-bit key and a 128-bit tag.
+ * TEE_TYPE_CHACHA20 also has 128-bit keys, for TEE_ALG_CHACHA20.
+ */
+static void test_4005_chacha20_poly1305_params(ADBG_Case_t *c,
+					       TEEC_Session *s)
+{
+	static const uint8_t key[32] = { };
+	static const uint8_t nonce[12] = { };
+	static const struct {
+		size_t key_bits;
+		size_t tag_len;
+	} cases[] = {
+		{ 256, 12 },	/* 96-bit tag */
+		{ 128, 16 },	/* 128-bit key */
+	};
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key_handle = TEE_HANDLE_NULL;
+	TEE_Attribute key_attr = { };
+	size_t n = 0;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_CHACHA20_POLY1305,
+					    TEE_CRYPTO_ELEMENT_NONE))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "ChaCha20-Poly1305 key and tag sizes");
+
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		key_attr.attributeID = TEE_ATTR_SECRET_VALUE;
+		key_attr.content.ref.buffer = (void *)key;
+		key_attr.content.ref.length = cases[n].key_bits / 8;
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_CHACHA20_POLY1305, TEE_MODE_ENCRYPT,
+				cases[n].key_bits)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_CHACHA20, cases[n].key_bits,
+				&key_handle)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_populate_transient_object(c, s,
+				key_handle, &key_attr, 1)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op,
+						       key_handle)))
+			goto out;
+
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_NOT_SUPPORTED,
+			ta_crypt_cmd_ae_init(c, s, op, nonce, sizeof(nonce),
+					     cases[n].tag_len, 0, 0));
+
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key_handle));
+		key_handle = TEE_HANDLE_NULL;
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_operation(c, s, op));
+		op = TEE_HANDLE_NULL;
+	}
+out:
+	if (key_handle)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key_handle));
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_operation(c, s, op));
+	Do_ADBG_EndSubCase(c, NULL);
+}
 
 static void xtest_tee_test_4005(ADBG_Case_t *c)
 {
@@ -3142,6 +3271,14 @@ static void xtest_tee_test_4005(ADBG_Case_t *c)
 		return;
 
 	for (n = 0; n < ARRAY_SIZE(ae_cases); n++) {
+		if (ae_cases[n].algo == TEE_ALG_CHACHA20_POLY1305 &&
+		    !ta_crypt_cmd_is_algo_supported(c, &session,
+						    ae_cases[n].algo,
+						    TEE_CRYPTO_ELEMENT_NONE)) {
+			Do_ADBG_Log("ChaCha20-Poly1305 not supported: skip subcase");
+			continue;
+		}
+
 		if (ae_cases[n].id)
 			Do_ADBG_BeginSubCase(c, "AE case %d algo 0x%x line %d id %d",
 					     (int)n, (unsigned int)ae_cases[n].algo,
@@ -3339,6 +3476,8 @@ static void xtest_tee_test_4005(ADBG_Case_t *c)
 
 		Do_ADBG_EndSubCase(c, NULL);
 	}
+
+	test_4005_chacha20_poly1305_params(c, &session);
 out:
 	TEEC_CloseSession(&session);
 }
@@ -5274,6 +5413,8 @@ static bool generate_and_test_key(ADBG_Case_t *c, TEEC_Session *s,
 	case TEE_TYPE_HMAC_SHA256:
 	case TEE_TYPE_HMAC_SHA384:
 	case TEE_TYPE_HMAC_SHA512:
+	case TEE_TYPE_CHACHA20:
+	case TEE_TYPE_POLY1305:
 	case TEE_TYPE_GENERIC_SECRET:
 		ret_val = ADBG_EXPECT_TRUE(c,
 				test_secret_value(c, s, key, key_size));
@@ -5385,6 +5526,9 @@ static void xtest_tee_test_4007_symmetric(ADBG_Case_t *c)
 		{ 0, "HMAC-SHA384", TEE_TYPE_HMAC_SHA384, 8, 256, 1024 },
 		{ 0, "HMAC-SHA512", TEE_TYPE_HMAC_SHA512, 8, 256, 1024 },
 		{ 0, "Generic secret", TEE_TYPE_GENERIC_SECRET, 8, 128, 4096 },
+		{ 0, "ChaCha20", TEE_TYPE_CHACHA20, 128, 128,
+		  256 /* valid sizes 128, 256 */ },
+		{ 0, "Poly1305", TEE_TYPE_POLY1305, 8, 256, 256 },
 	};
 
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
