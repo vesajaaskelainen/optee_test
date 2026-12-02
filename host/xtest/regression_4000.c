@@ -2831,6 +2831,10 @@ static const struct xtest_ciph_case ciph_cases[] = {
 	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
 			ciph_data_chacha20_5_key, ciph_data_chacha20_5_iv, 1,
 			ciph_data_chacha20_5_in, ciph_data_chacha20_5_out),
+	/* OP-TEE extension: initial block counter in a 128-bit IV */
+	XTEST_CIPH_CASE(TEE_ALG_CHACHA20, TEE_TYPE_CHACHA20,
+			ciph_data_chacha20_2_key, ciph_data_chacha20_6_iv, 20,
+			ciph_data_chacha20_2_in, ciph_data_chacha20_6_out),
 };
 
 static void xtest_tee_test_4003(ADBG_Case_t *c)
