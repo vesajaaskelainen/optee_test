@@ -2521,6 +2521,71 @@ static const uint8_t ciph_data_sm4_ctr_a252_out[] = {
 	0x28, 0x4b, 0xde, 0x9e, 0x16, 0xea, 0x29, 0x06,
 };
 
+/*
+ * PKCS5 padded modes, computed with OpenSSL 3.5 (enc -nosalt): AES-128,
+ * DES and SM4 of ciph_data_in3 (45 bytes, padded with 3 or 7 bytes),
+ * AES-128, 3-key DES3 and SM4 of ciph_data_in1 (48 bytes, padded with a
+ * whole block).
+ */
+static const uint8_t ciph_data_aes_cbc_pkcs5_out1[] = {
+	0x8d, 0x9f, 0x88, 0xd8, 0xaf, 0x9f, 0xc1, 0x3b,
+	0x02, 0x15, 0x43, 0x6a, 0x8c, 0x1e, 0x34, 0x5c,
+	0x83, 0xf4, 0x85, 0x3e, 0x43, 0x0f, 0xe5, 0x5f,
+	0x81, 0x4c, 0xc0, 0x28, 0x3f, 0xd9, 0x98, 0x53,
+	0xad, 0x08, 0x64, 0xf3, 0xde, 0x18, 0x00, 0x80,
+	0x48, 0x3b, 0x62, 0x58, 0xe9, 0x11, 0x9d, 0x37,
+};
+
+static const uint8_t ciph_data_aes_cbc_pkcs5_out2[] = {
+	0x8d, 0x9f, 0x88, 0xd8, 0xaf, 0x9f, 0xc1, 0x3b,
+	0x02, 0x15, 0x43, 0x6a, 0x8c, 0x1e, 0x34, 0x5c,
+	0x83, 0xf4, 0x85, 0x3e, 0x43, 0x0f, 0xe5, 0x5f,
+	0x81, 0x4c, 0xc0, 0x28, 0x3f, 0xd9, 0x98, 0x53,
+	0xb1, 0x44, 0x51, 0x38, 0x21, 0xab, 0x10, 0xce,
+	0xc2, 0xec, 0x65, 0x54, 0xdd, 0x5c, 0xea, 0xdc,
+	0x38, 0x62, 0xdf, 0x7c, 0x34, 0x19, 0x60, 0x1a,
+	0x63, 0x91, 0xb9, 0x48, 0x27, 0xf7, 0x3b, 0x4c,
+};
+
+static const uint8_t ciph_data_des_cbc_pkcs5_out1[] = {
+	0xad, 0xd6, 0xd6, 0x3e, 0x88, 0xd0, 0xdd, 0xd4,
+	0x9a, 0x93, 0x95, 0xa0, 0x86, 0x22, 0x5b, 0x9e,
+	0x84, 0x0c, 0x6f, 0x12, 0x04, 0x11, 0x6f, 0xd4,
+	0x12, 0x29, 0xc6, 0x78, 0x0c, 0xfb, 0x58, 0x5b,
+	0x66, 0x82, 0x0e, 0x52, 0xdc, 0x25, 0x16, 0x51,
+	0x92, 0x98, 0x9d, 0xf2, 0xff, 0xb2, 0x8c, 0x42,
+};
+
+static const uint8_t ciph_data_des3_cbc_pkcs5_out1[] = {
+	0x18, 0x09, 0xeb, 0x98, 0xe4, 0x58, 0x72, 0x11,
+	0x30, 0x58, 0xab, 0x38, 0xb0, 0xc9, 0x2b, 0xed,
+	0xda, 0xc5, 0xe8, 0xa9, 0xf6, 0x8a, 0xa7, 0x80,
+	0xbe, 0x54, 0x1f, 0x63, 0xf6, 0xee, 0xa2, 0x4c,
+	0x7c, 0xeb, 0x84, 0x7d, 0xda, 0xca, 0x1e, 0xb2,
+	0xed, 0x5e, 0x96, 0xb8, 0x01, 0x4b, 0x77, 0x02,
+	0x11, 0xe1, 0x29, 0x89, 0x3d, 0xb0, 0xf3, 0xf2,
+};
+
+static const uint8_t ciph_data_sm4_ecb_pkcs5_out1[] = {
+	0x1d, 0x8c, 0x22, 0x5e, 0x98, 0xc1, 0x0b, 0xf4,
+	0x88, 0xe7, 0x1d, 0x93, 0xff, 0x98, 0xc4, 0x14,
+	0x4f, 0xb9, 0x6e, 0xe1, 0xf1, 0x29, 0x1c, 0x36,
+	0x5a, 0x2c, 0x61, 0xff, 0xe3, 0x7b, 0x3e, 0xa2,
+	0x91, 0x86, 0x0d, 0xe7, 0x0a, 0x2a, 0xec, 0x57,
+	0xd3, 0x9a, 0xcb, 0x49, 0x73, 0x02, 0x1c, 0xa2,
+};
+
+static const uint8_t ciph_data_sm4_cbc_pkcs5_out1[] = {
+	0x0c, 0x7f, 0xfa, 0xc1, 0x7d, 0x4d, 0x28, 0xe2,
+	0x22, 0xef, 0xe3, 0xfc, 0x02, 0x5d, 0xdb, 0xa8,
+	0x04, 0xe5, 0x6a, 0x01, 0x0f, 0xe1, 0x34, 0xcd,
+	0x6f, 0x52, 0x6d, 0x16, 0xfb, 0x0d, 0x01, 0x15,
+	0x5b, 0x1f, 0x92, 0x11, 0x59, 0x85, 0x4a, 0xb8,
+	0x7d, 0xb0, 0x5b, 0xaa, 0x0a, 0xa3, 0x15, 0x46,
+	0x1f, 0xbf, 0xeb, 0xd4, 0x83, 0x88, 0xe0, 0xe1,
+	0xd0, 0x5e, 0x58, 0x0a, 0xf7, 0x37, 0x09, 0xa0,
+};
+
 struct xtest_ciph_case {
 	uint32_t algo;
 	uint32_t mode;
@@ -2712,6 +2777,29 @@ static const struct xtest_ciph_case ciph_cases[] = {
 			ciph_data_sm4_ctr_a252_key, ciph_data_sm4_ctr_a252_iv,
 			11, ciph_data_sm4_ctr_a252_in,
 			ciph_data_sm4_ctr_a252_out),
+
+	/* PKCS5 padding */
+	XTEST_CIPH_CASE(TEE_ALG_AES_CBC_PKCS5, TEE_TYPE_AES,
+			ciph_data_aes_key1, ciph_data_128_iv1, 11,
+			ciph_data_in3, ciph_data_aes_cbc_pkcs5_out1),
+	XTEST_CIPH_CASE(TEE_ALG_AES_CBC_PKCS5, TEE_TYPE_AES,
+			ciph_data_aes_key1, ciph_data_128_iv1, 17,
+			ciph_data_in1, ciph_data_aes_cbc_pkcs5_out2),
+	XTEST_CIPH_CASE(TEE_ALG_AES_CBC_PKCS5, TEE_TYPE_AES,
+			ciph_data_aes_key1, ciph_data_128_iv1, 32,
+			ciph_data_in1, ciph_data_aes_cbc_pkcs5_out2),
+	XTEST_CIPH_CASE(TEE_ALG_DES_CBC_PKCS5, TEE_TYPE_DES,
+			ciph_data_des_key1, ciph_data_64_iv1, 7,
+			ciph_data_in3, ciph_data_des_cbc_pkcs5_out1),
+	XTEST_CIPH_CASE(TEE_ALG_DES3_CBC_PKCS5, TEE_TYPE_DES3,
+			ciph_data_des3_key1, ciph_data_64_iv1, 11,
+			ciph_data_in1, ciph_data_des3_cbc_pkcs5_out1),
+	XTEST_CIPH_CASE_NO_IV(TEE_ALG_SM4_ECB_PKCS5, TEE_TYPE_SM4,
+			      ciph_data_sm4_key1, 11, ciph_data_in3,
+			      ciph_data_sm4_ecb_pkcs5_out1),
+	XTEST_CIPH_CASE(TEE_ALG_SM4_CBC_PKCS5, TEE_TYPE_SM4,
+			ciph_data_sm4_key1, ciph_data_128_iv1, 11,
+			ciph_data_in1, ciph_data_sm4_cbc_pkcs5_out1),
 };
 
 static void xtest_tee_test_4003(ADBG_Case_t *c)
@@ -2742,6 +2830,8 @@ static void xtest_tee_test_4003(ADBG_Case_t *c)
 		case TEE_ALG_SM4_CTR:
 		case TEE_ALG_SM4_CBC_NOPAD:
 		case TEE_ALG_SM4_ECB_NOPAD:
+		case TEE_ALG_SM4_CBC_PKCS5:
+		case TEE_ALG_SM4_ECB_PKCS5:
 			if (!ta_crypt_cmd_is_algo_supported(c, &session,
 				ciph_cases[n].algo, TEE_CRYPTO_ELEMENT_NONE)) {
 				Do_ADBG_Log("SM4 not supported: skip subcase");
@@ -8248,3 +8338,219 @@ static void xtest_tee_test_4026(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4026, xtest_tee_test_4026,
 		 "GP v1.4 Panic masking and _PS functions");
+
+/*
+ * PKCS5 padded cipher modes: what the vectors of 4003 do not cover. AES-128
+ * with a zero key and IV, expected values computed with OpenSSL 3.5.
+ */
+static bool pkcs5_aes_op(ADBG_Case_t *c, TEEC_Session *s, uint32_t mode,
+			 TEE_OperationHandle *oph)
+{
+	static const uint8_t iv[16] = { };
+
+	return ps_aes_op(c, s, TEE_ALG_AES_CBC_PKCS5, mode, 128, 128, oph) &&
+	       ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_cipher_init(c, s, *oph, iv, sizeof(iv)));
+}
+
+/* The empty message: a whole block of padding */
+static const uint8_t test_4027_empty_ct[] = {
+	0x01, 0x43, 0xdb, 0x63, 0xee, 0x66, 0xb0, 0xcd,
+	0xff, 0x9f, 0x69, 0x91, 0x76, 0x80, 0x15, 0x1e,
+};
+
+static void test_4027_empty(ADBG_Case_t *c, TEEC_Session *s)
+{
+	const uint8_t *ct = test_4027_empty_ct;
+	size_t ct_len = sizeof(test_4027_empty_ct);
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	uint8_t out[32] = { };
+	size_t out_len = sizeof(out);
+
+	Do_ADBG_BeginSubCase(c, "Empty message");
+
+	if (pkcs5_aes_op(c, s, TEE_MODE_ENCRYPT, &op) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op, NULL, 0, out,
+					     &out_len)))
+		ADBG_EXPECT_BUFFER(c, ct, ct_len, out, out_len);
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s,
+									op));
+
+	op = TEE_HANDLE_NULL;
+	out_len = sizeof(out);
+	if (pkcs5_aes_op(c, s, TEE_MODE_DECRYPT, &op) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op, ct, ct_len, out,
+					     &out_len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==, 0);
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s,
+									op));
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4027_short_buffer(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t pt[] = {
+		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+		0x10,
+	};
+	static const uint8_t ct[] = {
+		0x7a, 0xca, 0x0f, 0xd9, 0xbc, 0xd6, 0xec, 0x7c,
+		0x9f, 0x97, 0x46, 0x66, 0x16, 0xe6, 0xa2, 0x82,
+		0xca, 0xbb, 0x2f, 0x57, 0x54, 0x88, 0x2e, 0x2a,
+		0x3b, 0xc9, 0xe3, 0xbb, 0x4b, 0xaa, 0xb7, 0x6b,
+	};
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	uint8_t out[32] = { };
+	size_t out_len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Output buffer sizes");
+
+	/* Encryption needs the padded length */
+	out_len = sizeof(ct) - 1;
+	if (pkcs5_aes_op(c, s, TEE_MODE_ENCRYPT, &op) &&
+	    ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+		ta_crypt_cmd_cipher_do_final(c, s, op, pt, sizeof(pt), out,
+					     &out_len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==, sizeof(ct)) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op, pt, sizeof(pt), out,
+					     &out_len)))
+		ADBG_EXPECT_BUFFER(c, ct, sizeof(ct), out, out_len);
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s,
+									op));
+
+	/*
+	 * Decryption asks for the ciphertext length minus one, the most
+	 * the plaintext can be, and is unchanged by the short buffer.
+	 */
+	op = TEE_HANDLE_NULL;
+	out_len = sizeof(pt);
+	memset(out, 0, sizeof(out));
+	if (pkcs5_aes_op(c, s, TEE_MODE_DECRYPT, &op) &&
+	    ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+		ta_crypt_cmd_cipher_do_final(c, s, op, ct, sizeof(ct), out,
+					     &out_len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==, sizeof(ct) - 1) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op, ct, sizeof(ct), out,
+					     &out_len)))
+		ADBG_EXPECT_BUFFER(c, pt, sizeof(pt), out, out_len);
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s,
+									op));
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* Decrypts to 16 zero bytes: a padding byte of zero */
+static const uint8_t pkcs5_bad_pad0[] = {
+	0x66, 0xe9, 0x4b, 0xd4, 0xef, 0x8a, 0x2c, 0x3b,
+	0x88, 0x4c, 0xfa, 0x59, 0xca, 0x34, 0x2b, 0x2e,
+};
+
+/* Decrypts to 14 zero bytes, 0x01, 0x02: the last two bytes differ */
+static const uint8_t pkcs5_bad_pad2[] = {
+	0x8e, 0xb0, 0xa0, 0x42, 0xac, 0x60, 0x6b, 0xed,
+	0x19, 0x9a, 0xae, 0x8f, 0xfa, 0x2d, 0x28, 0xe6,
+};
+
+static void test_4027_invalid_masked(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const struct {
+		const uint8_t *ct;
+		size_t len;
+	} bad[] = {
+		{ pkcs5_bad_pad0, sizeof(pkcs5_bad_pad0) },
+		{ pkcs5_bad_pad2, sizeof(pkcs5_bad_pad2) },
+		/* Not a multiple of the block size */
+		{ pkcs5_bad_pad0, sizeof(pkcs5_bad_pad0) - 1 },
+	};
+	static const uint8_t iv[16] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	uint8_t out[32] = { };
+	size_t out_len = 0;
+	bool state = false;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "Invalid ciphertext, Panics masked");
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1,
+								 &state)) ||
+	    !pkcs5_aes_op(c, s, TEE_MODE_DECRYPT, &op))
+		goto out;
+
+	for (n = 0; n < ARRAY_SIZE(bad); n++) {
+		/* The operation ends, it is initialized again */
+		out_len = sizeof(out);
+		if (!ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_CIPHERTEXT,
+			ta_crypt_cmd_cipher_do_final(c, s, op, bad[n].ct,
+						     bad[n].len, out,
+						     &out_len)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_cipher_init(c, s, op, iv, sizeof(iv))))
+			goto out;
+	}
+
+	/* The operation still works */
+	out_len = sizeof(out);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op,
+					     test_4027_empty_ct,
+					     sizeof(test_4027_empty_ct),
+					     out, &out_len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==, 0);
+out:
+	if (op)
+		ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s,
+									op));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4027(ADBG_Case_t *c)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEEC_Session session = { };
+	TEEC_Operation top = TEEC_OPERATION_INITIALIZER;
+	uint8_t out[32] = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	test_4027_empty(c, &session);
+	test_4027_short_buffer(c, &session);
+	test_4027_invalid_masked(c, &session);
+
+	/* The TA dies, so this is the last subcase */
+	Do_ADBG_BeginSubCase(c, "Invalid ciphertext, Panics not masked");
+	if (pkcs5_aes_op(c, &session, TEE_MODE_DECRYPT, &op)) {
+		top.params[0].value.a = (uint32_t)(uintptr_t)op;
+		top.params[1].tmpref.buffer = (void *)pkcs5_bad_pad0;
+		top.params[1].tmpref.size = sizeof(pkcs5_bad_pad0);
+		top.params[2].tmpref.buffer = out;
+		top.params[2].tmpref.size = sizeof(out);
+		top.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+						  TEEC_MEMREF_TEMP_INPUT,
+						  TEEC_MEMREF_TEMP_OUTPUT,
+						  TEEC_NONE);
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+			TEEC_InvokeCommand(&session,
+					   TA_CRYPT_CMD_CIPHER_DO_FINAL, &top,
+					   &ret_orig));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4027, xtest_tee_test_4027,
+		 "PKCS5 padded cipher modes");
