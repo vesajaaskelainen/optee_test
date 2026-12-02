@@ -3735,6 +3735,43 @@ static const struct xtest_ac_case xtest_ac_cases_rsa[] = {
 	XTEST_AC_RSA_CASE(0, TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA256,
 			  TEE_MODE_ENCRYPT,
 			  ac_rsaes_oaep_vect3, ARRAY, WITHOUT_SALT),
+
+	/*
+	 * RSA keys of 6144, 7680 and 8192 bits, which GP TEE Internal Core
+	 * API v1.4 requires. Skipped when CFG_CORE_BIGNUM_MAX_BITS is lower.
+	 * The largest by default, the others at level 1 as they are slow
+	 * under emulation.
+	 */
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_ENCRYPT,
+			  ac_rsassa_vect21, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect21, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect21, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_ENCRYPT,
+			  ac_rsassa_vect22, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect22, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect22, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(0, TEE_ALG_RSA_NOPAD, TEE_MODE_ENCRYPT,
+			  ac_rsassa_vect23, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(0, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect23, NULL_ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(0, TEE_ALG_RSA_NOPAD, TEE_MODE_DECRYPT,
+			  ac_rsassa_vect23, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_SIGN,
+			  ac_rsassa_vect24, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_VERIFY,
+			  ac_rsassa_vect24, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_SIGN,
+			  ac_rsassa_vect25, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(1, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_VERIFY,
+			  ac_rsassa_vect25, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(0, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_SIGN,
+			  ac_rsassa_vect26, ARRAY, WITHOUT_SALT),
+	XTEST_AC_RSA_CASE(0, TEE_ALG_RSASSA_PKCS1_V1_5_SHA256, TEE_MODE_VERIFY,
+			  ac_rsassa_vect26, ARRAY, WITHOUT_SALT),
 };
 
 static const struct xtest_ac_case xtest_ac_cases_dsa[] = {
@@ -4310,7 +4347,7 @@ static bool create_key(ADBG_Case_t *c, TEEC_Session *s,
 		return false;
 
 	for (n = 0; n < num_attrs; n++) {
-		uint8_t out[512] = { };
+		uint8_t out[8192 / 8] = { };
 		size_t out_size = sizeof(out);
 
 		if (attrs[n].attributeID == TEE_ATTR_ECC_CURVE)
@@ -4364,6 +4401,23 @@ static void set_oaep_mgf_hash(TEE_Attribute *attr, uint32_t *algo,
 	attr->content.ref.length = sizeof(*algo);
 }
 
+/*
+ * RSA keys above 4096 bits need CFG_CORE_BIGNUM_MAX_BITS raised: tell
+ * whether a key of this size can be allocated
+ */
+static bool rsa_size_supported(ADBG_Case_t *c, TEEC_Session *s,
+			       uint32_t key_size)
+{
+	TEE_ObjectHandle obj = TEE_HANDLE_NULL;
+
+	if (ta_crypt_cmd_allocate_transient_object(c, s, TEE_TYPE_RSA_KEYPAIR,
+						   key_size, &obj))
+		return false;
+
+	return ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_free_transient_object(c, s, obj));
+}
+
 static void xtest_tee_test_4006(ADBG_Case_t *c,
 				const struct xtest_ac_case *ac_cases,
 				size_t ac_cases_count)
@@ -4376,9 +4430,9 @@ static void xtest_tee_test_4006(ADBG_Case_t *c,
 	TEE_Attribute key_attrs[8] = { };
 	TEE_Attribute algo_params[2] = { };
 	size_t num_algo_params = 0;
-	uint8_t out[512] = { };
+	uint8_t out[8192 / 8] = { };
 	size_t out_size = 0;
-	uint8_t out_enc[512] = { };
+	uint8_t out_enc[8192 / 8] = { };
 	size_t out_enc_size = 0;
 	uint8_t ptx_hash[TEE_MAX_HASH_SIZE] = { };
 	size_t ptx_hash_size = 0;
@@ -4402,6 +4456,15 @@ static void xtest_tee_test_4006(ADBG_Case_t *c,
 
 		if (tv->level > level)
 			continue;
+
+		if (TEE_ALG_GET_MAIN_ALG(tv->algo) == TEE_MAIN_ALGO_RSA &&
+		    tv->params.rsa.modulus_len > 4096 / 8 &&
+		    !rsa_size_supported(c, &session,
+					tv->params.rsa.modulus_len * 8)) {
+			Do_ADBG_Log("RSA-%zu not supported: skip subcase",
+				    tv->params.rsa.modulus_len * 8);
+			continue;
+		}
 
 		if ((tv->algo == TEE_ALG_SM2_PKE ||
 		     tv->algo == TEE_ALG_SM2_DSA_SM3) &&
@@ -5283,6 +5346,14 @@ static void keygen_noparams(ADBG_Case_t *c, TEEC_Session *session,
 		if (key_types[n].level > level)
 			continue;
 
+		if (key_types[n].key_type == TEE_TYPE_RSA_KEYPAIR &&
+		    max_size > 4096 &&
+		    !rsa_size_supported(c, session, max_size)) {
+			Do_ADBG_Log("%s not supported: skip subcase",
+				    key_types[n].name);
+			continue;
+		}
+
 		Do_ADBG_BeginSubCase(c, "Generate %s key", key_types[n].name);
 
 		for (key_size = min_size; key_size <= max_size;
@@ -5347,6 +5418,13 @@ static void xtest_tee_test_4007_rsa(ADBG_Case_t *c)
 		{ 1, "RSA-2048", TEE_TYPE_RSA_KEYPAIR, 1, 2048, 2048 },
 		{ 1, "RSA-3072", TEE_TYPE_RSA_KEYPAIR, 1, 3072, 3072 },
 		{ 1, "RSA-4096", TEE_TYPE_RSA_KEYPAIR, 1, 4096, 4096 },
+		/*
+		 * Generating these takes minutes each under emulation, so
+		 * only at the exhaustive levels
+		 */
+		{ 12, "RSA-6144", TEE_TYPE_RSA_KEYPAIR, 1, 6144, 6144 },
+		{ 12, "RSA-7680", TEE_TYPE_RSA_KEYPAIR, 1, 7680, 7680 },
+		{ 12, "RSA-8192", TEE_TYPE_RSA_KEYPAIR, 1, 8192, 8192 },
 	};
 
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
