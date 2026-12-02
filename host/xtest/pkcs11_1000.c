@@ -11784,3 +11784,616 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1037, xtest_pkcs11_test_1037,
 		 "PKCS11: AES CBC with PKCS padding");
+
+/*
+ * ChaCha20, Poly1305 and ChaCha20-Poly1305. RFC 8439 2.4.2, 2.5.2 and 2.8.2
+ * vectors; the original variant (64-bit counter and nonce) computed with
+ * Python cryptography 46.0.5.
+ */
+static const uint8_t cc_key[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+};
+
+static const uint8_t cc_text[] = {
+	0x4c, 0x61, 0x64, 0x69, 0x65, 0x73, 0x20, 0x61,
+	0x6e, 0x64, 0x20, 0x47, 0x65, 0x6e, 0x74, 0x6c,
+	0x65, 0x6d, 0x65, 0x6e, 0x20, 0x6f, 0x66, 0x20,
+	0x74, 0x68, 0x65, 0x20, 0x63, 0x6c, 0x61, 0x73,
+	0x73, 0x20, 0x6f, 0x66, 0x20, 0x27, 0x39, 0x39,
+	0x3a, 0x20, 0x49, 0x66, 0x20, 0x49, 0x20, 0x63,
+	0x6f, 0x75, 0x6c, 0x64, 0x20, 0x6f, 0x66, 0x66,
+	0x65, 0x72, 0x20, 0x79, 0x6f, 0x75, 0x20, 0x6f,
+	0x6e, 0x6c, 0x79, 0x20, 0x6f, 0x6e, 0x65, 0x20,
+	0x74, 0x69, 0x70, 0x20, 0x66, 0x6f, 0x72, 0x20,
+	0x74, 0x68, 0x65, 0x20, 0x66, 0x75, 0x74, 0x75,
+	0x72, 0x65, 0x2c, 0x20, 0x73, 0x75, 0x6e, 0x73,
+	0x63, 0x72, 0x65, 0x65, 0x6e, 0x20, 0x77, 0x6f,
+	0x75, 0x6c, 0x64, 0x20, 0x62, 0x65, 0x20, 0x69,
+	0x74, 0x2e,
+};
+
+static const uint8_t cc_ietf_counter[] = {
+	0x01, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t cc_ietf_nonce[] = {
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4a,
+	0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t cc_ietf_out[] = {
+	0x6e, 0x2e, 0x35, 0x9a, 0x25, 0x68, 0xf9, 0x80,
+	0x41, 0xba, 0x07, 0x28, 0xdd, 0x0d, 0x69, 0x81,
+	0xe9, 0x7e, 0x7a, 0xec, 0x1d, 0x43, 0x60, 0xc2,
+	0x0a, 0x27, 0xaf, 0xcc, 0xfd, 0x9f, 0xae, 0x0b,
+	0xf9, 0x1b, 0x65, 0xc5, 0x52, 0x47, 0x33, 0xab,
+	0x8f, 0x59, 0x3d, 0xab, 0xcd, 0x62, 0xb3, 0x57,
+	0x16, 0x39, 0xd6, 0x24, 0xe6, 0x51, 0x52, 0xab,
+	0x8f, 0x53, 0x0c, 0x35, 0x9f, 0x08, 0x61, 0xd8,
+	0x07, 0xca, 0x0d, 0xbf, 0x50, 0x0d, 0x6a, 0x61,
+	0x56, 0xa3, 0x8e, 0x08, 0x8a, 0x22, 0xb6, 0x5e,
+	0x52, 0xbc, 0x51, 0x4d, 0x16, 0xcc, 0xf8, 0x06,
+	0x81, 0x8c, 0xe9, 0x1a, 0xb7, 0x79, 0x37, 0x36,
+	0x5a, 0xf9, 0x0b, 0xbf, 0x74, 0xa3, 0x5b, 0xe6,
+	0xb4, 0x0b, 0x8e, 0xed, 0xf2, 0x78, 0x5e, 0x42,
+	0x87, 0x4d,
+};
+
+static const uint8_t cc_orig_nonce[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+};
+
+static const uint8_t cc_orig_counter0[] = {
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t cc_orig_out0[] = {
+	0xbb, 0xf9, 0xc5, 0xe0, 0x94, 0xe6, 0xc6, 0x08,
+	0xec, 0x74, 0x7f, 0xbc, 0x01, 0x65, 0xc3, 0x19,
+	0x1a, 0x3a, 0xf8, 0xcd, 0x36, 0x6d, 0x9a, 0xb3,
+	0x98, 0x69, 0xc9, 0x76, 0x9b, 0x36, 0xa2, 0xb2,
+	0x47, 0x84, 0x3b, 0x1d, 0x53, 0x1c, 0x7f, 0x78,
+	0x0a, 0x62, 0x80, 0x22, 0x20, 0x00, 0x37, 0x0a,
+	0x6a, 0xa6, 0xd2, 0x3d, 0xca, 0x73, 0x35, 0x97,
+	0x3c, 0x64, 0x35, 0x25, 0x44, 0x9d, 0x04, 0x75,
+	0x56, 0x6c, 0xf2, 0xba, 0x49, 0xd2, 0x50, 0xb4,
+	0x6a, 0x4d, 0x34, 0x37, 0x1a, 0xe5, 0xac, 0x46,
+	0xfd, 0xb6, 0xf0, 0x06, 0x2f, 0xf3, 0xad, 0x2d,
+	0xfb, 0x9e, 0x4c, 0xc8, 0x35, 0x5c, 0xa7, 0xce,
+	0xf9, 0x28, 0xae, 0x79, 0xaf, 0x38, 0xc9, 0x39,
+	0x4b, 0xd5, 0xd7, 0x84, 0xc6, 0x17, 0xd8, 0x47,
+	0x7d, 0x89,
+};
+
+static const uint8_t cc_orig_counter5[] = {
+	0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const uint8_t cc_orig_out5[] = {
+	0x1e, 0x6e, 0x2c, 0xf2, 0x1b, 0xab, 0xf2, 0x6b,
+	0x8d, 0x99, 0x69, 0xae, 0x87, 0x37, 0x90, 0x2f,
+	0xf2, 0x3c, 0x28, 0x0f, 0xac, 0xf9, 0xa2, 0xa4,
+	0x1f, 0x8b, 0xa3, 0xa0, 0xde, 0xad, 0x7d, 0x02,
+	0xaf, 0x9b, 0x8d, 0xfa, 0xef, 0xa7, 0xef, 0x13,
+	0x33, 0x18, 0xb3, 0x32, 0xb3, 0xd8, 0xc6, 0x89,
+	0x38, 0x99, 0xd2, 0x42, 0x26, 0x16, 0x68, 0xa7,
+	0x38, 0x50, 0x04, 0xd7, 0x5f, 0x09, 0x34, 0x2d,
+	0x48, 0xdb, 0xbd, 0xc8, 0xad, 0x97, 0x18, 0x0a,
+	0x69, 0x0e, 0xf5, 0x0d, 0x4f, 0xd1, 0xc8, 0x31,
+	0x7a, 0xb5, 0x21, 0x71, 0xf1, 0x74, 0x54, 0x17,
+	0xd1, 0xf6, 0x85, 0xe9, 0x5b, 0x76, 0xc3, 0x48,
+	0x2c, 0x43, 0xb2, 0xd9, 0x0e, 0x13, 0xbb, 0x98,
+	0xe6, 0x40, 0x9a, 0xf3, 0x92, 0x7c, 0x24, 0x24,
+	0x51, 0xbe,
+};
+
+static const uint8_t cc_poly_key[] = {
+	0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+	0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+	0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+	0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b,
+};
+
+static const uint8_t cc_poly_msg[] = {
+	0x43, 0x72, 0x79, 0x70, 0x74, 0x6f, 0x67, 0x72,
+	0x61, 0x70, 0x68, 0x69, 0x63, 0x20, 0x46, 0x6f,
+	0x72, 0x75, 0x6d, 0x20, 0x52, 0x65, 0x73, 0x65,
+	0x61, 0x72, 0x63, 0x68, 0x20, 0x47, 0x72, 0x6f,
+	0x75, 0x70,
+};
+
+static const uint8_t cc_poly_tag[] = {
+	0xa8, 0x06, 0x1d, 0xc1, 0x30, 0x51, 0x36, 0xc6,
+	0xc2, 0x2b, 0x8b, 0xaf, 0x0c, 0x01, 0x27, 0xa9,
+};
+
+static const uint8_t cc_aead_key[] = {
+	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+	0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+	0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
+	0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+};
+
+static const uint8_t cc_aead_nonce[] = {
+	0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43,
+	0x44, 0x45, 0x46, 0x47,
+};
+
+static const uint8_t cc_aead_aad[] = {
+	0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3,
+	0xc4, 0xc5, 0xc6, 0xc7,
+};
+
+static const uint8_t cc_aead_out[] = {
+	0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb,
+	0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef, 0x7e, 0xc2,
+	0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe,
+	0xa9, 0xe2, 0xb5, 0xa7, 0x36, 0xee, 0x62, 0xd6,
+	0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12,
+	0x82, 0xfa, 0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b,
+	0x1a, 0x71, 0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29,
+	0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36,
+	0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77, 0x8b, 0x8c,
+	0x98, 0x03, 0xae, 0xe3, 0x28, 0x09, 0x1b, 0x58,
+	0xfa, 0xb3, 0x24, 0xe4, 0xfa, 0xd6, 0x75, 0x94,
+	0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc,
+	0x3f, 0xf4, 0xde, 0xf0, 0x8e, 0x4b, 0x7a, 0x9d,
+	0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b,
+	0x61, 0x16, 0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09,
+	0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60,
+	0x06, 0x91,
+};
+
+static CK_BBOOL cktest_cc_true = CK_TRUE;
+static CK_BBOOL cktest_cc_false = CK_FALSE;
+static CK_OBJECT_CLASS cktest_cc_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_cc_chacha20 = CKK_CHACHA20;
+static CK_KEY_TYPE cktest_cc_poly1305 = CKK_POLY1305;
+static CK_KEY_TYPE cktest_cc_generic = CKK_GENERIC_SECRET;
+
+static CK_RV cc_import_key(CK_SESSION_HANDLE session, CK_KEY_TYPE *type,
+			   const uint8_t *value, size_t value_len,
+			   CK_ATTRIBUTE_TYPE use1, CK_ATTRIBUTE_TYPE use2,
+			   CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_cc_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, type, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)value, value_len },
+		{ use1, &cktest_cc_true, sizeof(CK_BBOOL) },
+		{ use2, &cktest_cc_true, sizeof(CK_BBOOL) },
+	};
+
+	return C_CreateObject(session, tmpl, ARRAY_SIZE(tmpl), key);
+}
+
+static void cc_mechanism_info(ADBG_Case_t *c, CK_SLOT_ID slot)
+{
+	static const struct {
+		CK_MECHANISM_TYPE type;
+		CK_FLAGS flags;
+	} mechs[] = {
+		{ CKM_CHACHA20_KEY_GEN, CKF_GENERATE },
+		{ CKM_POLY1305_KEY_GEN, CKF_GENERATE },
+		{ CKM_CHACHA20,
+		  CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP | CKF_UNWRAP },
+		{ CKM_POLY1305, CKF_SIGN | CKF_VERIFY },
+		{ CKM_CHACHA20_POLY1305, CKF_ENCRYPT | CKF_DECRYPT },
+	};
+	CK_MECHANISM_INFO info = { };
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "Mechanism info");
+	for (n = 0; n < ARRAY_SIZE(mechs); n++) {
+		if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot,
+							     mechs[n].type,
+							     &info)))
+			break;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & mechs[n].flags,
+					     ==, mechs[n].flags);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cc_key_generation(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static const struct {
+		CK_MECHANISM_TYPE mech;
+		CK_KEY_TYPE type;
+		CK_ATTRIBUTE_TYPE use;
+	} gens[] = {
+		{ CKM_CHACHA20_KEY_GEN, CKK_CHACHA20, CKA_ENCRYPT },
+		{ CKM_POLY1305_KEY_GEN, CKK_POLY1305, CKA_SIGN },
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM mech = { };
+	CK_KEY_TYPE type = 0;
+	CK_ULONG value_len = 0;
+	CK_ATTRIBUTE get[] = {
+		{ CKA_KEY_TYPE, &type, sizeof(type) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_ENCRYPT, &cktest_cc_true, sizeof(CK_BBOOL) },
+	};
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "Key generation, no CKA_VALUE_LEN");
+	for (n = 0; n < ARRAY_SIZE(gens); n++) {
+		mech.mechanism = gens[n].mech;
+		tmpl[0].type = gens[n].use;
+		if (!ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &mech, tmpl,
+							ARRAY_SIZE(tmpl),
+							&key)))
+			break;
+		if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, key, get,
+							     ARRAY_SIZE(get)))) {
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, type, ==,
+						     gens[n].type);
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, value_len, ==, 32);
+		}
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static const uint8_t cc_last_counter[] = {
+	0xfe, 0xff, 0xff, 0xff,
+};
+
+/*
+ * The block of keystream at counter 0xfffffffe, from OpenSSL as the
+ * reference: its 16-byte IV is the counter and the nonce of RFC 8439
+ */
+static void cc_chacha20_check_last_block(ADBG_Case_t *c, const uint8_t *out)
+{
+#ifdef OPENSSL_FOUND
+	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	uint8_t iv[16] = { };
+	uint8_t ref[64] = { };
+	int len = 0;
+
+	memcpy(iv, cc_last_counter, sizeof(cc_last_counter));
+	memcpy(iv + 4, cc_ietf_nonce, sizeof(cc_ietf_nonce));
+	if (ADBG_EXPECT_NOT_NULL(c, ctx) &&
+	    ADBG_EXPECT_TRUE(c, EVP_EncryptInit_ex(ctx, EVP_chacha20(), NULL,
+						   cc_key, iv) == 1 &&
+				EVP_EncryptUpdate(ctx, ref, &len, cc_text,
+						  sizeof(ref)) == 1))
+		ADBG_EXPECT_BUFFER(c, ref, sizeof(ref), out, sizeof(ref));
+	EVP_CIPHER_CTX_free(ctx);
+#else
+	Do_ADBG_Log("No OpenSSL: last ChaCha20 block not compared");
+#endif
+}
+
+static void cc_chacha20(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static const struct {
+		const char *name;
+		const uint8_t *counter;
+		CK_ULONG counter_bits;
+		const uint8_t *nonce;
+		CK_ULONG nonce_bits;
+		const uint8_t *out;
+	} cases[] = {
+		{ "IETF, counter 1", cc_ietf_counter, 32, cc_ietf_nonce, 96,
+		  cc_ietf_out },
+		{ "original, counter 0", cc_orig_counter0, 64, cc_orig_nonce, 64,
+		  cc_orig_out0 },
+		{ "original, counter 5", cc_orig_counter5, 64, cc_orig_nonce, 64,
+		  cc_orig_out5 },
+	};
+	static const uint8_t xnonce[24] = { };
+	CK_CHACHA20_PARAMS params = { };
+	CK_MECHANISM mech = {
+		CKM_CHACHA20, &params, sizeof(params),
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t out[sizeof(cc_text)] = { };
+	CK_ULONG len = 0;
+	CK_ULONG part = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, cc_import_key(session, &cktest_cc_chacha20,
+						cc_key, sizeof(cc_key),
+						CKA_ENCRYPT, CKA_DECRYPT,
+						&key)))
+		return;
+
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		Do_ADBG_BeginSubCase(c, "ChaCha20 %s", cases[n].name);
+		params.pBlockCounter = (CK_BYTE_PTR)cases[n].counter;
+		params.blockCounterBits = cases[n].counter_bits;
+		params.pNonce = (CK_BYTE_PTR)cases[n].nonce;
+		params.ulNonceBits = cases[n].nonce_bits;
+
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+		    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cc_text,
+						    sizeof(cc_text), out,
+						    &len)))
+			ADBG_EXPECT_BUFFER(c, cases[n].out, sizeof(cc_text),
+					   out, len);
+
+		/* Multi-part decryption across the 64-byte blocks */
+		memset(out, 0, sizeof(out));
+		len = 50;
+		if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) ||
+		    !ADBG_EXPECT_CK_OK(c, C_DecryptUpdate(session,
+							   (void *)cases[n].out,
+							   50, out, &len)))
+			goto next;
+		part = sizeof(out) - len;
+		if (!ADBG_EXPECT_CK_OK(c,
+			C_DecryptUpdate(session, (void *)(cases[n].out + 50),
+					sizeof(cc_text) - 50, out + len,
+					&part)))
+			goto next;
+		len += part;
+		part = sizeof(out) - len;
+		if (ADBG_EXPECT_CK_OK(c, C_DecryptFinal(session, out + len,
+							&part)))
+			ADBG_EXPECT_BUFFER(c, cc_text, sizeof(cc_text), out,
+					   len + part);
+next:
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	/*
+	 * The client sets the initial block counter: 0xfffffffe leaves one
+	 * block of keystream before the 32-bit counter would wrap. More data
+	 * is refused, without ending the TA for its other clients.
+	 */
+	Do_ADBG_BeginSubCase(c, "ChaCha20 end of the 32-bit block counter");
+	params.pBlockCounter = (CK_BYTE_PTR)cc_last_counter;
+	params.blockCounterBits = 32;
+	params.pNonce = (CK_BYTE_PTR)cc_ietf_nonce;
+	params.ulNonceBits = 96;
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cc_text, 64, out,
+					    &len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 64))
+		cc_chacha20_check_last_block(c, out);
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      C_Encrypt(session, (void *)cc_text, 65,
+						out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_EncryptUpdate(session, (void *)cc_text,
+						  64, out, &len)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      C_EncryptUpdate(session,
+						      (void *)(cc_text + 64),
+						      1, out, &len));
+	/* The token still serves the session */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cc_text, 1,
+					       out, &len));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "ChaCha20 XChaCha20 nonce refused");
+	params.pBlockCounter = (CK_BYTE_PTR)cc_orig_counter0;
+	params.blockCounterBits = 64;
+	params.pNonce = (CK_BYTE_PTR)xnonce;
+	params.ulNonceBits = 192;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+}
+
+static void cc_poly1305(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_MECHANISM mech = { CKM_POLY1305, NULL, 0 };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t tag[16] = { };
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Poly1305");
+
+	if (!ADBG_EXPECT_CK_OK(c, cc_import_key(session, &cktest_cc_poly1305,
+						cc_poly_key,
+						sizeof(cc_poly_key), CKA_SIGN,
+						CKA_VERIFY, &key)))
+		goto out;
+
+	len = sizeof(tag);
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Sign(session, (void *)cc_poly_msg,
+					 sizeof(cc_poly_msg), tag, &len)))
+		ADBG_EXPECT_BUFFER(c, cc_poly_tag, sizeof(cc_poly_tag), tag,
+				   len);
+
+	memset(tag, 0, sizeof(tag));
+	len = sizeof(tag);
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_SignUpdate(session, (void *)cc_poly_msg,
+					       5)) &&
+	    ADBG_EXPECT_CK_OK(c,
+		C_SignUpdate(session, (void *)(cc_poly_msg + 5),
+			     sizeof(cc_poly_msg) - 5)) &&
+	    ADBG_EXPECT_CK_OK(c, C_SignFinal(session, tag, &len)))
+		ADBG_EXPECT_BUFFER(c, cc_poly_tag, sizeof(cc_poly_tag), tag,
+				   len);
+
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mech, key)))
+		ADBG_EXPECT_CK_OK(c, C_Verify(session, (void *)cc_poly_msg,
+					      sizeof(cc_poly_msg),
+					      (void *)cc_poly_tag,
+					      sizeof(cc_poly_tag)));
+
+	memcpy(tag, cc_poly_tag, sizeof(tag));
+	tag[0] ^= 1;
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				      C_Verify(session, (void *)cc_poly_msg,
+					       sizeof(cc_poly_msg), tag,
+					       sizeof(tag)));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cc_chacha20_poly1305(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_SALSA20_CHACHA20_POLY1305_PARAMS params = {
+		(CK_BYTE_PTR)cc_aead_nonce, 96,
+		(CK_BYTE_PTR)cc_aead_aad, sizeof(cc_aead_aad),
+	};
+	CK_MECHANISM mech = {
+		CKM_CHACHA20_POLY1305, &params, sizeof(params),
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t out[sizeof(cc_aead_out)] = { };
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "ChaCha20-Poly1305");
+
+	if (!ADBG_EXPECT_CK_OK(c, cc_import_key(session, &cktest_cc_chacha20,
+						cc_aead_key,
+						sizeof(cc_aead_key),
+						CKA_ENCRYPT, CKA_DECRYPT,
+						&key)))
+		goto out;
+
+	/* ulNonceLen in bits, as PKCS#11 3.2 says; size query first */
+	len = 0;
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cc_text,
+					    sizeof(cc_text), NULL, &len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, sizeof(cc_aead_out)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)cc_text,
+					    sizeof(cc_text), out, &len)))
+		ADBG_EXPECT_BUFFER(c, cc_aead_out, sizeof(cc_aead_out), out,
+				   len);
+
+	/* ulNonceLen in bytes, as NSS, OpenSC and kryoptic give it */
+	params.ulNonceLen = 12;
+	memset(out, 0, sizeof(out));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Decrypt(session, (void *)cc_aead_out,
+					    sizeof(cc_aead_out), out, &len)))
+		ADBG_EXPECT_BUFFER(c, cc_text, sizeof(cc_text), out, len);
+
+	/* A modified tag */
+	memcpy(out, cc_aead_out, sizeof(out));
+	out[sizeof(out) - 1] ^= 1;
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+				      C_Decrypt(session, out, sizeof(out), out,
+						&len));
+
+	/* The original 64-bit nonce variant is not supported */
+	params.ulNonceLen = 64;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cc_wrap(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static const uint8_t counter[4] = { };
+	CK_CHACHA20_PARAMS params = {
+		(CK_BYTE_PTR)counter, 32, (CK_BYTE_PTR)cc_ietf_nonce, 96,
+	};
+	CK_MECHANISM mech = {
+		CKM_CHACHA20, &params, sizeof(params),
+	};
+	CK_ATTRIBUTE secret_tmpl[] = {
+		{ CKA_CLASS, &cktest_cc_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_cc_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)cc_text, 20 },
+		{ CKA_EXTRACTABLE, &cktest_cc_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_cc_false, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE unwrap_tmpl[] = {
+		{ CKA_CLASS, &cktest_cc_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_cc_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_EXTRACTABLE, &cktest_cc_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_cc_false, sizeof(CK_BBOOL) },
+	};
+	CK_OBJECT_HANDLE wrap_key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE unwrapped = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE secret = CK_INVALID_HANDLE;
+	uint8_t wrapped[32] = { };
+	uint8_t value[32] = { };
+	CK_ATTRIBUTE get_value[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	CK_ULONG len = sizeof(wrapped);
+
+	Do_ADBG_BeginSubCase(c, "ChaCha20 key wrap and unwrap");
+
+	if (!ADBG_EXPECT_CK_OK(c, cc_import_key(session, &cktest_cc_chacha20,
+						cc_key, sizeof(cc_key),
+						CKA_WRAP, CKA_UNWRAP,
+						&wrap_key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, secret_tmpl,
+						 ARRAY_SIZE(secret_tmpl),
+						 &secret)))
+		goto out;
+
+	/* A stream cipher: the wrapped key has the key length */
+	if (!ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &mech, wrap_key, secret,
+					    wrapped, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 20) ||
+	    !ADBG_EXPECT_CK_OK(c, C_UnwrapKey(session, &mech, wrap_key,
+					      wrapped, len, unwrap_tmpl,
+					      ARRAY_SIZE(unwrap_tmpl),
+					      &unwrapped)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, unwrapped,
+						     get_value, 1)))
+		ADBG_EXPECT_BUFFER(c, cc_text, 20, value,
+				   get_value[0].ulValueLen);
+out:
+	if (secret != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret));
+	if (wrap_key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, wrap_key));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1038(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	cc_mechanism_info(c, slot);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	cc_key_generation(c, session);
+	cc_chacha20(c, session);
+	cc_poly1305(c, session);
+	cc_chacha20_poly1305(c, session);
+	cc_wrap(c, session);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1038, xtest_pkcs11_test_1038,
+		 "PKCS11: ChaCha20, Poly1305 and ChaCha20-Poly1305");
