@@ -380,6 +380,145 @@ static TEE_Result test_malloc(void)
 	return TEE_SUCCESS;
 }
 
+struct crypto_element {
+	uint32_t alg;
+	uint32_t element;
+};
+
+#define CRYPTO_FAMILY(_name, _elements) \
+	{ .name = (_name), .elements = (_elements), \
+	  .count = ARRAY_SIZE(_elements) }
+
+static const struct crypto_element nist_elements[] = {
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_NIST_P192 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_NIST_P224 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_NIST_P256 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_NIST_P384 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_NIST_P521 },
+};
+
+static const struct crypto_element bsi_r_elements[] = {
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P160r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P192r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P224r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P256r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P320r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P384r1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P512r1 },
+};
+
+static const struct crypto_element bsi_t_elements[] = {
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P160t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P192t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P224t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P256t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P320t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P384t1 },
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_BSI_P512t1 },
+};
+
+static const struct crypto_element ietf_elements[] = {
+	{ TEE_ALG_X25519, TEE_ECC_CURVE_25519 },
+	{ TEE_ALG_ED25519, TEE_ECC_CURVE_25519 },
+	{ TEE_ALG_X448, TEE_ECC_CURVE_448 },
+	{ TEE_ALG_ED448, TEE_ECC_CURVE_448 },
+};
+
+/* SM2, and all of SM3 and SM4 */
+static const struct crypto_element octa_elements[] = {
+	{ TEE_ALG_SM2_DSA_SM3, TEE_ECC_CURVE_SM2 },
+	{ TEE_ALG_SM2_KEP, TEE_ECC_CURVE_SM2 },
+	{ TEE_ALG_SM2_PKE, TEE_ECC_CURVE_SM2 },
+	{ TEE_ALG_SM3, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_HMAC_SM3, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_SM4_ECB_NOPAD, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_SM4_ECB_PKCS5, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_SM4_CBC_NOPAD, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_SM4_CBC_PKCS5, TEE_CRYPTO_ELEMENT_NONE },
+	{ TEE_ALG_SM4_CTR, TEE_CRYPTO_ELEMENT_NONE },
+};
+
+static const struct crypto_element sec_elements[] = {
+	{ TEE_ALG_ECDH_DERIVE_SHARED_SECRET, TEE_ECC_CURVE_SEC_P256k1 },
+};
+
+/*
+ * gpd.tee.name is the name TEEC_InitializeContext() takes, and a curve
+ * family property that is true promises every element of the family.
+ */
+static TEE_Result test_tee_name_and_crypto_families(void)
+{
+	static const struct {
+		const char *name;
+		const struct crypto_element *elements;
+		size_t count;
+	} families[] = {
+		CRYPTO_FAMILY("gpd.tee.cryptography.nist", nist_elements),
+		CRYPTO_FAMILY("gpd.tee.cryptography.bsi-r", bsi_r_elements),
+		CRYPTO_FAMILY("gpd.tee.cryptography.bsi-t", bsi_t_elements),
+		CRYPTO_FAMILY("gpd.tee.cryptography.ietf", ietf_elements),
+		CRYPTO_FAMILY("gpd.tee.cryptography.octa", octa_elements),
+		CRYPTO_FAMILY("gpd.tee.cryptography.sec", sec_elements),
+	};
+	TEE_Result res = TEE_ERROR_GENERIC;
+	char name[16] = { };
+	size_t name_len = sizeof(name);
+	bool ecc = false;
+	bool val = false;
+	size_t n = 0;
+	size_t m = 0;
+
+	res = TEE_GetPropertyAsString(TEE_PROPSET_TEE_IMPLEMENTATION,
+				      "gpd.tee.name", name, &name_len);
+	if (res) {
+		EMSG("gpd.tee.name: %#"PRIx32, res);
+		return res;
+	}
+	if (strcmp(name, "optee-tz")) {
+		EMSG("gpd.tee.name is \"%s\"", name);
+		return TEE_ERROR_GENERIC;
+	}
+
+	for (n = 0; n < ARRAY_SIZE(families); n++) {
+		res = TEE_GetPropertyAsBool(TEE_PROPSET_TEE_IMPLEMENTATION,
+					    families[n].name, &val);
+		if (res) {
+			EMSG("%s: %#"PRIx32, families[n].name, res);
+			return res;
+		}
+		IMSG("%s: %s", families[n].name, val ? "true" : "false");
+		if (!val)
+			continue;
+		for (m = 0; m < families[n].count; m++) {
+			res = TEE_IsAlgorithmSupported(
+					families[n].elements[m].alg,
+					families[n].elements[m].element);
+			if (res) {
+				EMSG("%s: %#"PRIx32" / %#"PRIx32" unsupported",
+				     families[n].name,
+				     families[n].elements[m].alg,
+				     families[n].elements[m].element);
+				return TEE_ERROR_GENERIC;
+			}
+		}
+	}
+
+	/* The deprecated ecc property answers as nist */
+	res = TEE_GetPropertyAsBool(TEE_PROPSET_TEE_IMPLEMENTATION,
+				    "gpd.tee.cryptography.ecc", &ecc);
+	if (!res)
+		res = TEE_GetPropertyAsBool(TEE_PROPSET_TEE_IMPLEMENTATION,
+					    "gpd.tee.cryptography.nist", &val);
+	if (res)
+		return res;
+	if (ecc != val) {
+		EMSG("gpd.tee.cryptography.ecc differs from nist");
+		return TEE_ERROR_GENERIC;
+	}
+
+	return TEE_SUCCESS;
+}
+
 static TEE_Result test_properties(void)
 {
 	TEE_Result res = TEE_ERROR_GENERIC;
@@ -396,11 +535,18 @@ static TEE_Result test_properties(void)
 		{"gpd.client.identity", P_TYPE_IDENTITY},
 		{"gpd.tee.apiversion", P_TYPE_STRING},
 		{"gpd.tee.description", P_TYPE_STRING},
+		{"gpd.tee.name", P_TYPE_STRING},
 		{"gpd.tee.deviceID", P_TYPE_UUID},
 		{"gpd.tee.systemTime.protectionLevel", P_TYPE_INT},
 		{"gpd.tee.TAPersistentTime.protectionLevel", P_TYPE_INT},
 		{"gpd.tee.arith.maxBigIntSize", P_TYPE_INT},
 		{"gpd.tee.cryptography.ecc", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.nist", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.bsi-r", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.bsi-t", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.ietf", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.octa", P_TYPE_BOOL},
+		{"gpd.tee.cryptography.sec", P_TYPE_BOOL},
 		{"gpd.tee.trustedStorage.antiRollback.protectionLevel", P_TYPE_INT},
 		{"gpd.tee.trustedos.implementation.version", P_TYPE_STRING},
 		{"gpd.tee.trustedos.implementation.binaryversion", P_TYPE_INT},
@@ -455,6 +601,8 @@ static TEE_Result test_properties(void)
 			goto cleanup_return;
 		}
 	}
+
+	res = test_tee_name_and_crypto_families();
 
 cleanup_return:
 	TEE_FreePropertyEnumerator(h);
