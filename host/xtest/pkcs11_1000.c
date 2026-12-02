@@ -10701,7 +10701,8 @@ static void xtest_pkcs11_test_1030(ADBG_Case_t *c)
 			out_size = sizeof(out);
 			rv = C_Decrypt(session, (void *)in, in_size, out,
 				       &out_size);
-			if (!ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+			if (!ADBG_EXPECT_CK_RESULT(c,
+						   CKR_ENCRYPTED_DATA_INVALID,
 						   rv))
 				goto err_destr_obj;
 
@@ -10716,7 +10717,8 @@ static void xtest_pkcs11_test_1030(ADBG_Case_t *c)
 			out_size = sizeof(out);
 			rv = C_Decrypt(session, (void *)in, in_size, out,
 				       &out_size);
-			if (!ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+			if (!ADBG_EXPECT_CK_RESULT(c,
+						   CKR_ENCRYPTED_DATA_INVALID,
 						   rv))
 				goto err_destr_obj;
 		}
