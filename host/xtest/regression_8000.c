@@ -10,6 +10,7 @@
 #include <tee_api_types.h>
 #include <tee_api_compat.h>
 #include <utee_defines.h>
+#include <util.h>
 #include <string.h>
 #include <enc_fs_key_manager_test.h>
 
@@ -989,8 +990,6 @@ static void xtest_test_derivation_pbkdf2(ADBG_Case_t *c, TEEC_Session *session)
 		pbkdf2_##id##_iteration_count, \
 		pbkdf2_##id##_dkm, sizeof(pbkdf2_##id##_dkm), \
 	}
-#define _TO_STR(n) #n
-#define TO_STR(n) _TO_STR(n)
 #define RFC6070_TEST(l, n) \
 	TEST_PBKDF2_DATA(l, "RFC 6070 " TO_STR(n) " (HMAC-SHA1)", \
 			 TEE_ALG_PBKDF2_HMAC_SHA1_DERIVE_KEY, n, false)
@@ -1199,6 +1198,175 @@ static void xtest_tee_test_8001(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 8001, xtest_tee_test_8001,
 		 "Test TEE Internal API key derivation extensions");
+
+#ifdef WITH_HKDF
+/*
+ * TEE_ALG_HKDF of GP TEE Internal Core API v1.3: a TEE_TYPE_HKDF key, the
+ * hash as a digest algorithm identifier, SHA-256 by default, and the output
+ * length optional, the maximum size of the derived key object by default.
+ */
+static void xtest_test_derivation_hkdf_gp(ADBG_Case_t *c,
+					  TEEC_Session *session)
+{
+#define TEST_HKDF_GP_KEY(section, hash, id, defaults, type, len) \
+	{ \
+		section, hash, defaults, \
+		hkdf_##id##_ikm, sizeof(hkdf_##id##_ikm), \
+		hkdf_##id##_salt, sizeof(hkdf_##id##_salt), \
+		hkdf_##id##_info, sizeof(hkdf_##id##_info), \
+		hkdf_##id##_okm, (len), (type), \
+	}
+#define TEST_HKDF_GP_DATA(section, hash, id, defaults) \
+	TEST_HKDF_GP_KEY(section, hash, id, defaults, \
+			 TEE_TYPE_GENERIC_SECRET, sizeof(hkdf_##id##_okm))
+	static const struct hkdf_gp_case {
+		const char *subcase_name;
+		uint32_t hash;
+		bool defaults;
+		const uint8_t *ikm;
+		size_t ikm_len;
+		const uint8_t *salt;
+		size_t salt_len;
+		const uint8_t *info;
+		size_t info_len;
+		const uint8_t *okm;
+		size_t okm_len;
+		uint32_t key_type;
+	} hkdf_cases[] = {
+		TEST_HKDF_GP_DATA("A.1 (SHA-256)", TEE_ALG_SHA256, a1, false),
+		TEST_HKDF_GP_DATA("A.1 (SHA-256 and length by default)",
+				  TEE_ALG_SHA256, a1, true),
+		TEST_HKDF_GP_DATA("A.2 (SHA-256)", TEE_ALG_SHA256, a2, false),
+		TEST_HKDF_GP_DATA("A.3 (SHA-256)", TEE_ALG_SHA256, a3, false),
+		TEST_HKDF_GP_DATA("A.4 (SHA-1)", TEE_ALG_SHA1, a4, false),
+		TEST_HKDF_GP_DATA("A.5 (SHA-1)", TEE_ALG_SHA1, a5, false),
+		TEST_HKDF_GP_DATA("A.6 (SHA-1)", TEE_ALG_SHA1, a6, false),
+		TEST_HKDF_GP_DATA("A.7 (SHA-1)", TEE_ALG_SHA1, a7, false),
+		/*
+		 * v1.4 Table 6-10: the output is any simple symmetric key
+		 * type. HKDF output of 16 bytes is the start of the longer
+		 * one.
+		 */
+		TEST_HKDF_GP_KEY("A.1 (SHA-256) into an AES key",
+				 TEE_ALG_SHA256, a1, false, TEE_TYPE_AES, 16),
+	};
+	/* The largest TEE_TYPE_HKDF key */
+	size_t max_size = 1152;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "TEE_IsAlgorithmSupported(TEE_ALG_HKDF)");
+	ADBG_EXPECT_TRUE(c, ta_crypt_cmd_is_algo_supported(c, session,
+				TEE_ALG_HKDF, TEE_CRYPTO_ELEMENT_NONE));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (n = 0; n < ARRAY_SIZE(hkdf_cases); n++) {
+		const struct hkdf_gp_case *hc = &hkdf_cases[n];
+		TEE_OperationHandle op = TEE_HANDLE_NULL;
+		TEE_ObjectHandle key_handle = TEE_HANDLE_NULL;
+		TEE_ObjectHandle sv_handle = TEE_HANDLE_NULL;
+		TEE_Attribute params[4] = { };
+		size_t param_count = 0;
+		uint8_t out[2048] = { };
+		size_t out_size = 0;
+
+		Do_ADBG_BeginSubCase(c, "TEE_ALG_HKDF RFC 5869 %s",
+				     hc->subcase_name);
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, session, &op,
+				TEE_ALG_HKDF, TEE_MODE_DERIVE, max_size)))
+			goto out;
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, session,
+				TEE_TYPE_HKDF, max_size, &key_handle)))
+			goto out;
+
+		xtest_add_attr(&param_count, params, TEE_ATTR_SECRET_VALUE,
+			       hc->ikm, hc->ikm_len);
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_populate_transient_object(c, session,
+				key_handle, params, param_count)))
+			goto out;
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, session, op,
+						       key_handle)))
+			goto out;
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, session,
+							   key_handle)))
+			goto out;
+
+		/* Its maximum size is the length derived by default */
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, session,
+				hc->key_type, hc->okm_len * 8, &sv_handle)))
+			goto out;
+
+		param_count = 0;
+
+		if (hc->salt_len)
+			xtest_add_attr(&param_count, params, TEE_ATTR_HKDF_SALT,
+				       hc->salt, hc->salt_len);
+		if (hc->info_len)
+			xtest_add_attr(&param_count, params, TEE_ATTR_HKDF_INFO,
+				       hc->info, hc->info_len);
+		if (!hc->defaults) {
+			xtest_add_attr_value(&param_count, params,
+					     TEE_ATTR_HKDF_HASH_ALGORITHM,
+					     hc->hash, 0);
+			xtest_add_attr_value(&param_count, params,
+					     TEE_ATTR_KDF_KEY_SIZE,
+					     hc->okm_len, 0);
+		}
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_derive_key(c, session, op, sv_handle,
+						params, param_count)))
+			goto out;
+
+		out_size = sizeof(out);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, session,
+				sv_handle, TEE_ATTR_SECRET_VALUE, out,
+				&out_size)))
+			goto out;
+
+		ADBG_EXPECT_BUFFER(c, hc->okm, hc->okm_len, out, out_size);
+out:
+		if (sv_handle != TEE_HANDLE_NULL)
+			ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_free_transient_object(c, session,
+								   sv_handle));
+		if (op != TEE_HANDLE_NULL)
+			ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_free_operation(c, session, op));
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+#endif /* WITH_HKDF */
+
+static void xtest_tee_test_8003(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+#ifdef WITH_HKDF
+	xtest_test_derivation_hkdf_gp(c, &session);
+#endif
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 8003, xtest_tee_test_8003,
+		 "Test TEE_ALG_HKDF key derivation");
 
 /* secure storage key manager self test */
 static void xtest_tee_test_8002(ADBG_Case_t *c)
