@@ -4470,6 +4470,13 @@ static const struct xtest_ac_case xtest_ac_eddsa_cases[] = {
 			    ed25519ph_rfc_8032_7_3, 1),
 	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_VERIFY,
 			    ed25519ph_rfc_8032_7_3, 1),
+#ifdef TEE_ATTR_ED25519_PH
+	/* The same, with the v1.2 prehash flag GP v1.4 still lists */
+	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_SIGN,
+			    ed25519ph_rfc_8032_7_3, 2),
+	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_VERIFY,
+			    ed25519ph_rfc_8032_7_3, 2),
+#endif
 };
 
 static bool create_key(ADBG_Case_t *c, TEEC_Session *s,
@@ -6993,6 +7000,12 @@ static void xtest_tee_test_4016_ed25519(ADBG_Case_t *c)
 		if (tv->params.eddsa.flag == 1)
 			xtest_add_attr_value(&num_attrs, attrs,
 					     TEE_ATTR_EDDSA_PREHASH, 1, 0);
+#ifdef TEE_ATTR_ED25519_PH
+		/* Deprecated since v1.3: Ed25519ph when not 0 */
+		if (tv->params.eddsa.flag == 2)
+			xtest_add_attr_value(&num_attrs, attrs,
+					     TEE_ATTR_ED25519_PH, 1, 0);
+#endif
 
 		if (tv->params.eddsa.context_len > 0)
 			xtest_add_attr(&num_attrs, attrs, TEE_ATTR_EDDSA_CTX,
