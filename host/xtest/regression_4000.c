@@ -8362,6 +8362,121 @@ out:
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/*
+ * TEE_Result functions with Panics masked: a parameter the core refuses
+ * gives TEE_PANIC_BAD_PARAMETERS and the TA goes on (GP v1.4 4.8.2).
+ */
+static void test_4026_asymmetric(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t msg[] = "Panics masked";
+	static uint8_t big[300];
+	static uint8_t out[256];
+	TEE_OperationHandle sign = TEE_HANDLE_NULL;
+	TEE_OperationHandle verify = TEE_HANDLE_NULL;
+	TEE_OperationHandle enc = TEE_HANDLE_NULL;
+	TEE_ObjectHandle ed = TEE_HANDLE_NULL;
+	TEE_ObjectHandle rsa = TEE_HANDLE_NULL;
+	TEE_Attribute bad[1] = { };
+	size_t num_bad = 0;
+	uint8_t sig[64] = { };
+	size_t sig_len = sizeof(sig);
+	size_t out_len = 0;
+	bool state = false;
+
+	Do_ADBG_BeginSubCase(c, "TEE_Result functions with Panics masked");
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1,
+								  &state)))
+		goto out;
+
+	/* EdDSA prehash flag with b not 0: an illegal value */
+	xtest_add_attr_value(&num_bad, bad, TEE_ATTR_EDDSA_PREHASH, 1, 1);
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_ED25519,
+					    TEE_ECC_CURVE_25519)) {
+		Do_ADBG_Log("Ed25519 not supported: skip part");
+	} else if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_ED25519_KEYPAIR, 256, &ed)) &&
+		   ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, ed, 256, NULL, 0)) &&
+		   ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &sign,
+				TEE_ALG_ED25519, TEE_MODE_SIGN, 256)) &&
+		   ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &verify,
+				TEE_ALG_ED25519, TEE_MODE_VERIFY, 256)) &&
+		   ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, sign, ed)) &&
+		   ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, verify, ed))) {
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+			ta_crypt_cmd_asymmetric_sign(c, s, sign, bad, num_bad,
+						     msg, sizeof(msg), sig,
+						     &sig_len));
+		/* The TA and the operation are still usable */
+		sig_len = sizeof(sig);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_sign(c, s, sign, NULL, 0, msg,
+						     sizeof(msg), sig,
+						     &sig_len))) {
+			ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+				ta_crypt_cmd_asymmetric_verify(c, s, verify,
+							       bad, num_bad,
+							       msg,
+							       sizeof(msg),
+							       sig, sig_len));
+			ADBG_EXPECT_TEEC_SUCCESS(c,
+				ta_crypt_cmd_asymmetric_verify(c, s, verify,
+							       NULL, 0, msg,
+							       sizeof(msg),
+							       sig, sig_len));
+		}
+	}
+
+	/*
+	 * RSA encryption of more than the modulus: TEE_PANIC_BAD_PARAMETERS
+	 * masked, TEE_ERROR_BAD_PARAMETERS not masked as OP-TEE always did
+	 */
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_RSA_KEYPAIR, 2048, &rsa)) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, rsa, 2048, NULL, 0)) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &enc,
+			TEE_ALG_RSAES_PKCS1_V1_5, TEE_MODE_ENCRYPT, 2048)) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, enc, rsa))) {
+		out_len = sizeof(out);
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+			ta_crypt_cmd_asymmetric_encrypt(c, s, enc, NULL, 0,
+							big, sizeof(big), out,
+							&out_len));
+		out_len = sizeof(out);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_mask_panics(s, 0, &state)))
+			ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_BAD_PARAMETERS,
+				ta_crypt_cmd_asymmetric_encrypt(c, s, enc,
+								NULL, 0, big,
+								sizeof(big),
+								out,
+								&out_len));
+	}
+out:
+	if (enc != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, enc);
+	if (sign != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, sign);
+	if (verify != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, verify);
+	if (rsa != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, rsa);
+	if (ed != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, ed);
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
 static void xtest_tee_test_4026(ADBG_Case_t *c)
 {
 	TEEC_Session session = { };
@@ -8377,6 +8492,7 @@ static void xtest_tee_test_4026(ADBG_Case_t *c)
 	test_4026_copy_operation(c, &session);
 	test_4026_ae_update_aad(c, &session);
 	test_4026_derive_key(c, &session);
+	test_4026_asymmetric(c, &session);
 
 	Do_ADBG_BeginSubCase(c, "Other _PS functions");
 	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 0,
