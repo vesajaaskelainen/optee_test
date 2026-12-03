@@ -13252,3 +13252,120 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1042, xtest_pkcs11_test_1042,
 		 "PKCS11: AES-MAC and general-length AES-MAC");
+
+static const uint8_t cts_key[] = {
+	0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe,
+	0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81,
+};
+static const uint8_t cts_iv[16] = { 0x01 };
+static CK_BBOOL cktest_cts_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_cts_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_cts_aes = CKK_AES;
+
+/* Two update steps, of first and len - first bytes, then the final step */
+static CK_RV cktest_cipher_parts(CK_SESSION_HANDLE session, bool encrypt,
+				 const uint8_t *in, size_t len, size_t first,
+				 uint8_t *out, CK_ULONG *out_len)
+{
+	CK_ULONG part = 0;
+	CK_ULONG done = 0;
+	CK_RV rv = CKR_OK;
+
+	part = *out_len;
+	rv = encrypt ? C_EncryptUpdate(session, (void *)in, first, out, &part) :
+		       C_DecryptUpdate(session, (void *)in, first, out, &part);
+	if (rv)
+		return rv;
+	done = part;
+	part = *out_len - done;
+	rv = encrypt ? C_EncryptUpdate(session, (void *)(in + first),
+				       len - first, out + done, &part) :
+		       C_DecryptUpdate(session, (void *)(in + first),
+				       len - first, out + done, &part);
+	if (rv)
+		return rv;
+	done += part;
+	part = *out_len - done;
+	rv = encrypt ? C_EncryptFinal(session, out + done, &part) :
+		       C_DecryptFinal(session, out + done, &part);
+	*out_len = done + part;
+	return rv;
+}
+
+static void xtest_pkcs11_test_1043(ADBG_Case_t *c)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_cts_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_cts_aes, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)cts_key, sizeof(cts_key) },
+		{ CKA_ENCRYPT, &cktest_cts_true, sizeof(CK_BBOOL) },
+		{ CKA_DECRYPT, &cktest_cts_true, sizeof(CK_BBOOL) },
+	};
+	CK_MECHANISM mech = {
+		CKM_AES_CTS, (void *)cts_iv, sizeof(cts_iv),
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	uint8_t pt[40] = { };
+	uint8_t ct[64] = { };
+	uint8_t out[64] = { };
+	CK_ULONG ct_len = 0;
+	CK_ULONG len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < sizeof(pt); n++)
+		pt[n] = n * 7 + 3;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						 ARRAY_SIZE(tmpl), &key)))
+		goto out_close_session;
+
+	Do_ADBG_BeginSubCase(c, "AES-CTS in parts shorter than a block");
+	/* 21 bytes in one part, then in parts of 8 and 13 */
+	ct_len = sizeof(ct);
+	if (!ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Encrypt(session, pt, 21, ct, &ct_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==, 21))
+		goto out_subcase;
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, cktest_cipher_parts(session, true, pt, 21,
+						     8, out, &len)))
+		ADBG_EXPECT_BUFFER(c, ct, ct_len, out, len);
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, cktest_cipher_parts(session, false, ct, 21,
+						     8, out, &len)))
+		ADBG_EXPECT_BUFFER(c, pt, 21, out, len);
+
+	/* Less than a block in all: refused at the final step */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      cktest_cipher_parts(session, true, pt,
+							  15, 7, out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+				      cktest_cipher_parts(session, false, ct,
+							  15, 7, out, &len));
+out_subcase:
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1043, xtest_pkcs11_test_1043,
+		 "PKCS11: AES-CTS in parts");
