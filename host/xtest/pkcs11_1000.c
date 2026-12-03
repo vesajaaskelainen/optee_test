@@ -13043,3 +13043,212 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1041, xtest_pkcs11_test_1041,
 		 "PKCS11: SHA-3 digests and HMAC");
+
+/*
+ * AES-MAC (FIPS 113 CBC-MAC, zero padding to a positive number of
+ * blocks): values from Python cryptography AES-CBC with a zero IV.
+ */
+static const uint8_t aes_mac_key128[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+};
+
+static const uint8_t aes_mac_key256[] = {
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+	0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+};
+
+static const uint8_t aes_mac_msg[] = {
+	0x03, 0x0e, 0x19, 0x24, 0x2f, 0x3a, 0x45, 0x50,
+	0x5b, 0x66, 0x71, 0x7c, 0x87, 0x92, 0x9d, 0xa8,
+	0xb3, 0xbe, 0xc9, 0xd4, 0xdf, 0xea, 0xf5, 0x00,
+	0x0b, 0x16, 0x21, 0x2c, 0x37, 0x42, 0x4d, 0x58,
+	0x63,
+};
+
+static const uint8_t aes_mac_128_0[] = {
+	0xc6, 0xa1, 0x3b, 0x37, 0x87, 0x8f, 0x5b, 0x82,
+	0x6f, 0x4f, 0x81, 0x62, 0xa1, 0xc8, 0xd8, 0x79,
+};
+
+static const uint8_t aes_mac_128_15[] = {
+	0xe2, 0x7f, 0x22, 0xce, 0xfa, 0xc1, 0x35, 0xc2,
+	0x17, 0xde, 0xfb, 0x30, 0x94, 0x3f, 0x51, 0xe2,
+};
+
+static const uint8_t aes_mac_128_16[] = {
+	0x16, 0x3e, 0x6f, 0x0a, 0xf5, 0x24, 0x14, 0x34,
+	0xcf, 0xd1, 0xfa, 0x36, 0x20, 0x6e, 0xb3, 0x0c,
+};
+
+static const uint8_t aes_mac_128_33[] = {
+	0xac, 0xdc, 0x25, 0x0a, 0x13, 0xba, 0xd3, 0xc3,
+	0xaf, 0x10, 0x74, 0x00, 0xf3, 0xbe, 0xf6, 0x03,
+};
+
+static const uint8_t aes_mac_256_0[] = {
+	0xf3, 0x47, 0x44, 0xeb, 0xcd, 0x33, 0x7f, 0x20,
+	0x9c, 0x19, 0xe3, 0xac, 0x13, 0xd8, 0x2d, 0xec,
+};
+
+static const uint8_t aes_mac_256_15[] = {
+	0x24, 0xa5, 0x56, 0xe2, 0xba, 0xe6, 0x9e, 0xe4,
+	0x64, 0x57, 0xf7, 0x31, 0xd7, 0x05, 0xba, 0x1f,
+};
+
+static const uint8_t aes_mac_256_16[] = {
+	0x0e, 0x35, 0xda, 0x45, 0xc4, 0xa4, 0xbc, 0x7d,
+	0x37, 0x09, 0x79, 0x5e, 0x56, 0xc1, 0x6d, 0xe1,
+};
+
+static const uint8_t aes_mac_256_33[] = {
+	0xfd, 0x76, 0x17, 0xfa, 0x3f, 0xaa, 0xf9, 0x3d,
+	0x3c, 0x0c, 0x1f, 0x07, 0xe2, 0x0a, 0x3f, 0x18,
+};
+
+
+static CK_BBOOL cktest_am_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_am_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_am_aes = CKK_AES;
+
+struct cktest_aes_mac {
+	size_t len;
+	const uint8_t *mac;
+};
+
+static void cktest_aes_mac_key(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       const uint8_t *key_value, size_t key_len,
+			       const struct cktest_aes_mac *v, size_t count)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_am_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_am_aes, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)key_value, key_len },
+		{ CKA_SIGN, &cktest_am_true, sizeof(CK_BBOOL) },
+		{ CKA_VERIFY, &cktest_am_true, sizeof(CK_BBOOL) },
+	};
+	CK_MECHANISM mac = { CKM_AES_MAC, NULL, 0 };
+	CK_ULONG general_len = 12;
+	CK_MECHANISM general = {
+		CKM_AES_MAC_GENERAL, &general_len, sizeof(general_len),
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t out[16] = { };
+	CK_ULONG len = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						 ARRAY_SIZE(tmpl), &key)))
+		return;
+
+	for (n = 0; n < count; n++) {
+		/* One part: half a block */
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mac, key)) &&
+		    ADBG_EXPECT_CK_OK(c, C_Sign(session, (void *)aes_mac_msg,
+						v[n].len, out, &len)))
+			ADBG_EXPECT_BUFFER(c, v[n].mac, 8, out, len);
+
+		/* Two parts, the first one not of whole blocks */
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mac, key)) &&
+		    ADBG_EXPECT_CK_OK(c, C_SignUpdate(session,
+						      (void *)aes_mac_msg,
+						      v[n].len / 2)) &&
+		    ADBG_EXPECT_CK_OK(c, C_SignUpdate(session,
+						(void *)(aes_mac_msg +
+							 v[n].len / 2),
+						v[n].len - v[n].len / 2)) &&
+		    ADBG_EXPECT_CK_OK(c, C_SignFinal(session, out, &len)))
+			ADBG_EXPECT_BUFFER(c, v[n].mac, 8, out, len);
+
+		/* General length, with a size query first */
+		len = 0;
+		if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &general,
+						    key)) &&
+		    ADBG_EXPECT_CK_OK(c, C_Sign(session, (void *)aes_mac_msg,
+						v[n].len, NULL, &len)) &&
+		    ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, general_len)) {
+			len = sizeof(out);
+			if (ADBG_EXPECT_CK_OK(c,
+				C_Sign(session, (void *)aes_mac_msg, v[n].len,
+				       out, &len)))
+				ADBG_EXPECT_BUFFER(c, v[n].mac, general_len,
+						   out, len);
+		}
+
+		/* Verification */
+		if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mac, key)))
+			ADBG_EXPECT_CK_OK(c, C_Verify(session,
+						      (void *)aes_mac_msg,
+						      v[n].len,
+						      (void *)v[n].mac, 8));
+		if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &general,
+						      key)))
+			ADBG_EXPECT_CK_OK(c, C_Verify(session,
+						      (void *)aes_mac_msg,
+						      v[n].len,
+						      (void *)v[n].mac,
+						      general_len));
+	}
+
+	/* A modified MAC, a MAC of the wrong length */
+	memcpy(out, v[count - 1].mac, 8);
+	out[7] ^= 1;
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mac, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				      C_Verify(session, (void *)aes_mac_msg,
+					       v[count - 1].len, out, 8));
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mac, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_LEN_RANGE,
+				      C_Verify(session, (void *)aes_mac_msg,
+					       v[count - 1].len,
+					       (void *)v[count - 1].mac, 16));
+
+	/* More than a block is refused */
+	general_len = 17;
+	ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_LEN_RANGE,
+			      C_SignInit(session, &general, key));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+}
+
+static void xtest_pkcs11_test_1042(ADBG_Case_t *c)
+{
+	static const struct cktest_aes_mac v128[] = {
+		{ 0, aes_mac_128_0 }, { 15, aes_mac_128_15 },
+		{ 16, aes_mac_128_16 }, { 33, aes_mac_128_33 },
+	};
+	static const struct cktest_aes_mac v256[] = {
+		{ 0, aes_mac_256_0 }, { 15, aes_mac_256_15 },
+		{ 16, aes_mac_256_16 }, { 33, aes_mac_256_33 },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "AES-MAC with a 128-bit key");
+	cktest_aes_mac_key(c, session, aes_mac_key128, sizeof(aes_mac_key128),
+			   v128, ARRAY_SIZE(v128));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "AES-MAC with a 256-bit key");
+	cktest_aes_mac_key(c, session, aes_mac_key256, sizeof(aes_mac_key256),
+			   v256, ARRAY_SIZE(v256));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1042, xtest_pkcs11_test_1042,
+		 "PKCS11: AES-MAC and general-length AES-MAC");
