@@ -342,6 +342,11 @@ static TEE_Result print_properties(TEE_PropSetHandle h,
 						     nbuf, bblen);
 						return TEE_ERROR_GENERIC;
 					}
+				} else if (!strcmp("gpd.tee.implementationStack",
+						   nbuf) ||
+					   !strcmp("gpd.tee.implementationStackHash",
+						   nbuf)) {
+					/* test_implementation_stack() checks */
 				} else {
 					EMSG("Unexpected property \"%s\"", nbuf);
 					TEE_Panic(0);
@@ -443,6 +448,66 @@ static const struct crypto_element sec_elements[] = {
 };
 
 /*
+ * gpd.tee.implementationStack is a CBOR gp_tee_pathList: OP-TEE gives the
+ * minimal one, a single path item named as gpd.tee.name. Its hash property
+ * is the SHA-256 of it.
+ */
+static TEE_Result test_implementation_stack(void)
+{
+	static const uint8_t expected[] = {
+		0x81,				/* array(1) */
+		0xa2,				/* map(2) */
+		0x00, 0x00,			/* type: path */
+		0x01, 0x68,			/* itemName: text(8) */
+		'o', 'p', 't', 'e', 'e', '-', 't', 'z',
+	};
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint8_t stack[64] = { };
+	size_t stack_len = sizeof(stack);
+	uint8_t hash[32] = { };
+	size_t hash_len = sizeof(hash);
+	uint8_t digest[32] = { };
+	size_t digest_len = sizeof(digest);
+
+	res = TEE_GetPropertyAsBinaryBlock(TEE_PROPSET_TEE_IMPLEMENTATION,
+					   "gpd.tee.implementationStack",
+					   stack, &stack_len);
+	if (res) {
+		EMSG("gpd.tee.implementationStack: %#"PRIx32, res);
+		return res;
+	}
+	if (stack_len != sizeof(expected) ||
+	    TEE_MemCompare(stack, expected, sizeof(expected))) {
+		EMSG("gpd.tee.implementationStack: unexpected value");
+		return TEE_ERROR_GENERIC;
+	}
+
+	res = TEE_GetPropertyAsBinaryBlock(TEE_PROPSET_TEE_IMPLEMENTATION,
+					   "gpd.tee.implementationStackHash",
+					   hash, &hash_len);
+	if (res) {
+		EMSG("gpd.tee.implementationStackHash: %#"PRIx32, res);
+		return res;
+	}
+
+	res = TEE_AllocateOperation(&op, TEE_ALG_SHA256, TEE_MODE_DIGEST, 0);
+	if (res)
+		return res;
+	res = TEE_DigestDoFinal(op, stack, stack_len, digest, &digest_len);
+	TEE_FreeOperation(op);
+	if (res)
+		return res;
+
+	if (hash_len != digest_len || TEE_MemCompare(hash, digest, hash_len)) {
+		EMSG("gpd.tee.implementationStackHash: not the SHA-256 of the stack");
+		return TEE_ERROR_GENERIC;
+	}
+
+	return TEE_SUCCESS;
+}
+
+/*
  * gpd.tee.name is the name TEEC_InitializeContext() takes, and a curve
  * family property that is true promises every element of the family.
  */
@@ -537,6 +602,8 @@ static TEE_Result test_properties(void)
 		{"gpd.tee.description", P_TYPE_STRING},
 		{"gpd.tee.name", P_TYPE_STRING},
 		{"gpd.tee.deviceID", P_TYPE_UUID},
+		{"gpd.tee.implementationStack", P_TYPE_BINARY_BLOCK},
+		{"gpd.tee.implementationStackHash", P_TYPE_BINARY_BLOCK},
 		{"gpd.tee.systemTime.protectionLevel", P_TYPE_INT},
 		{"gpd.tee.TAPersistentTime.protectionLevel", P_TYPE_INT},
 		{"gpd.tee.arith.maxBigIntSize", P_TYPE_INT},
@@ -601,6 +668,10 @@ static TEE_Result test_properties(void)
 			goto cleanup_return;
 		}
 	}
+
+	res = test_implementation_stack();
+	if (res != TEE_SUCCESS)
+		goto cleanup_return;
 
 	res = test_tee_name_and_crypto_families();
 
