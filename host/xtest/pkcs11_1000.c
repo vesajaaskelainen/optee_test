@@ -13655,3 +13655,296 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1044, xtest_pkcs11_test_1044,
 		 "PKCS11: AES-XTS");
+
+/* AES-CCM (RFC 3610): values from Python cryptography's AESCCM */
+static const uint8_t ccm_key128[] = {
+	0x05, 0x10, 0x1b, 0x26, 0x31, 0x3c, 0x47, 0x52,
+	0x5d, 0x68, 0x73, 0x7e, 0x89, 0x94, 0x9f, 0xaa,
+};
+
+static const uint8_t ccm_key256[] = {
+	0x09, 0x0c, 0x0f, 0x12, 0x15, 0x18, 0x1b, 0x1e,
+	0x21, 0x24, 0x27, 0x2a, 0x2d, 0x30, 0x33, 0x36,
+	0x39, 0x3c, 0x3f, 0x42, 0x45, 0x48, 0x4b, 0x4e,
+	0x51, 0x54, 0x57, 0x5a, 0x5d, 0x60, 0x63, 0x66,
+};
+
+static const uint8_t ccm_nonce13[] = {
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+	0x38, 0x39, 0x3a, 0x3b, 0x3c,
+};
+
+static const uint8_t ccm_nonce7[] = {
+	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56,
+};
+
+static const uint8_t ccm_aad[] = {
+	0x00, 0x05, 0x0a, 0x0f, 0x14, 0x19, 0x1e, 0x23,
+	0x28, 0x2d, 0x32, 0x37, 0x3c, 0x41, 0x46, 0x4b,
+	0x50, 0x55, 0x5a, 0x5f,
+};
+
+static const uint8_t ccm_pt[] = {
+	0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78,
+	0x89, 0x9a, 0xab, 0xbc, 0xcd, 0xde, 0xef, 0x00,
+	0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+	0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10,
+	0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98,
+};
+
+static const uint8_t ccm_ct_a[] = {
+	0x36, 0xdc, 0xf2, 0xa9, 0x6d, 0x51, 0x37, 0x16,
+	0xc5, 0xc2, 0x43, 0xab, 0x1a, 0xb3, 0x31, 0x30,
+	0x28, 0xe3, 0x15, 0x3e, 0x02, 0x09, 0xb0, 0x91,
+	0xf6, 0xa8, 0xc4, 0x1c, 0xcd, 0xeb, 0xe6, 0x8c,
+	0xbb, 0x0a, 0x99, 0x80, 0xeb, 0x45, 0x87, 0x8d,
+	0x72, 0x8f, 0xd2, 0xfe, 0xe3, 0xaf, 0xd7, 0x52,
+	0x8e, 0x09, 0xec, 0xb7, 0xff, 0x62, 0x19, 0x45,
+};
+
+static const uint8_t ccm_ct_b[] = {
+	0x12, 0x6d, 0x62, 0xf9, 0x20, 0x49, 0x0b, 0x7d,
+	0xd1, 0x56, 0xde, 0x22, 0x81, 0xca, 0x42, 0xa0,
+	0xa7, 0xba, 0xdd, 0xdd, 0xc0, 0xff, 0x29, 0xcd,
+	0xf1, 0xed, 0x23, 0x57, 0x5e, 0x61, 0x70, 0x60,
+	0xfc, 0xd9, 0x2b, 0x9b, 0x9f, 0xa0, 0x5b, 0x6a,
+	0x48,
+};
+
+static const uint8_t ccm_ct_c[] = {
+	0x7e, 0x8e, 0x81, 0xe8,
+};
+
+
+static CK_BBOOL cktest_ccm_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_ccm_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_ccm_aes = CKK_AES;
+
+struct cktest_ccm {
+	const char *name;
+	const uint8_t *key;
+	size_t key_len;
+	const uint8_t *nonce;
+	size_t nonce_len;
+	const uint8_t *aad;
+	size_t aad_len;
+	size_t pt_len;
+	const uint8_t *ct;
+	size_t mac_len;
+};
+
+static void cktest_ccm_case(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			    const struct cktest_ccm *v)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_ccm_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_ccm_aes, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)v->key, v->key_len },
+		{ CKA_ENCRYPT, &cktest_ccm_true, sizeof(CK_BBOOL) },
+		{ CKA_DECRYPT, &cktest_ccm_true, sizeof(CK_BBOOL) },
+	};
+	CK_CCM_PARAMS params = {
+		.ulDataLen = v->pt_len,
+		.pNonce = (CK_BYTE_PTR)v->nonce,
+		.ulNonceLen = v->nonce_len,
+		.pAAD = (CK_BYTE_PTR)v->aad,
+		.ulAADLen = v->aad_len,
+		.ulMACLen = v->mac_len,
+	};
+	CK_MECHANISM mech = { CKM_AES_CCM, &params, sizeof(params) };
+	size_t ct_len = v->pt_len + v->mac_len;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t more[sizeof(ccm_pt) + 1] = { };
+	uint8_t bad[64] = { };
+	uint8_t out[64] = { };
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "%s", v->name);
+	memcpy(more, ccm_pt, sizeof(ccm_pt));
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						 ARRAY_SIZE(tmpl), &key)))
+		goto out;
+
+	/* One part, after a size query */
+	len = 0;
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)ccm_pt,
+					   v->pt_len, NULL, &len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, ct_len) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, (void *)ccm_pt,
+					   v->pt_len, out, &len)))
+		ADBG_EXPECT_BUFFER(c, v->ct, ct_len, out, len);
+
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Decrypt(session, (void *)v->ct, ct_len,
+					   out, &len)))
+		ADBG_EXPECT_BUFFER(c, ccm_pt, v->pt_len, out, len);
+
+	/* Two parts and the final step, both ways */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, cktest_cipher_parts(session, true, ccm_pt,
+						     v->pt_len, v->pt_len / 2,
+						     out, &len)))
+		ADBG_EXPECT_BUFFER(c, v->ct, ct_len, out, len);
+
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, cktest_cipher_parts(session, false, v->ct,
+						     ct_len, ct_len / 2, out,
+						     &len)))
+		ADBG_EXPECT_BUFFER(c, ccm_pt, v->pt_len, out, len);
+
+	/* A changed MAC */
+	memcpy(bad, v->ct, ct_len);
+	bad[ct_len - 1] ^= 1;
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+				      C_Decrypt(session, bad, ct_len, out,
+						&len));
+
+	/* Not the announced data length: one byte less, one byte more */
+	len = sizeof(out);
+	if (v->pt_len &&
+	    ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      C_Encrypt(session, (void *)ccm_pt,
+						v->pt_len - 1, out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      C_Encrypt(session, more, v->pt_len + 1,
+						out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+				      C_Decrypt(session, (void *)v->ct,
+						ct_len - 1, out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+				      cktest_cipher_parts(session, false, bad,
+							  ct_len + 1, 1, out,
+							  &len));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cktest_ccm_params(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_ccm_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_ccm_aes, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)ccm_key128, sizeof(ccm_key128) },
+		{ CKA_ENCRYPT, &cktest_ccm_true, sizeof(CK_BBOOL) },
+	};
+	CK_CCM_PARAMS params = { };
+	CK_MECHANISM mech = { CKM_AES_CCM, &params, sizeof(params) };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	CK_SESSION_INFO sinfo = { };
+
+	Do_ADBG_BeginSubCase(c, "AES-CCM parameters");
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetSessionInfo(session, &sinfo))) {
+		slot = sinfo.slotID;
+		if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_AES_CCM,
+							    &info))) {
+			ADBG_EXPECT_TRUE(c, !!(info.flags & CKF_ENCRYPT));
+			ADBG_EXPECT_TRUE(c, !!(info.flags & CKF_DECRYPT));
+			ADBG_EXPECT_TRUE(c, !(info.flags & CKF_WRAP));
+		}
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						 ARRAY_SIZE(tmpl), &key)))
+		goto out;
+
+	params.ulDataLen = 16;
+	params.pNonce = (CK_BYTE_PTR)ccm_nonce13;
+	params.ulMACLen = 16;
+
+	/* Nonce of 6 and 14 bytes */
+	params.ulNonceLen = 6;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+	params.ulNonceLen = 14;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+
+	/* MAC of 5, 2 and 18 bytes */
+	params.ulNonceLen = 13;
+	params.ulMACLen = 5;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+	params.ulMACLen = 2;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+	params.ulMACLen = 18;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+
+	/* 2^16 bytes do not fit the 2 bytes a 13-byte nonce leaves */
+	params.ulMACLen = 16;
+	params.ulDataLen = 0x10000;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &mech, key));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1045(ADBG_Case_t *c)
+{
+	static const struct cktest_ccm v[] = {
+		{
+			.name = "AES-128-CCM, 13-byte nonce, AAD, 16-byte MAC",
+			.key = ccm_key128, .key_len = sizeof(ccm_key128),
+			.nonce = ccm_nonce13, .nonce_len = sizeof(ccm_nonce13),
+			.aad = ccm_aad, .aad_len = sizeof(ccm_aad),
+			.pt_len = 40, .ct = ccm_ct_a, .mac_len = 16,
+		},
+		{
+			.name = "AES-256-CCM, 7-byte nonce, no AAD, 8-byte MAC",
+			.key = ccm_key256, .key_len = sizeof(ccm_key256),
+			.nonce = ccm_nonce7, .nonce_len = sizeof(ccm_nonce7),
+			.pt_len = 33, .ct = ccm_ct_b, .mac_len = 8,
+		},
+		{
+			.name = "AES-128-CCM, no data, 4-byte MAC",
+			.key = ccm_key128, .key_len = sizeof(ccm_key128),
+			.nonce = ccm_nonce13, .nonce_len = sizeof(ccm_nonce13),
+			.aad = ccm_aad, .aad_len = sizeof(ccm_aad),
+			.pt_len = 0, .ct = ccm_ct_c, .mac_len = 4,
+		},
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(v); n++)
+		cktest_ccm_case(c, session, v + n);
+
+	cktest_ccm_params(c, session);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1045, xtest_pkcs11_test_1045,
+		 "PKCS11: AES-CCM");
