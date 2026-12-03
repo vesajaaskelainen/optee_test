@@ -448,6 +448,98 @@ static const struct crypto_element sec_elements[] = {
 };
 
 /*
+ * GP v1.4: gpd.tee.internalCore.version is 1.4.0 and the deprecated
+ * gpd.tee.apiversion "1.4", the per-storage rollback protection property
+ * (v1.3) agrees with the deprecated ones, and TEE_OpenRemoteTASession()
+ * opens a session in this TEE when named NULL or as gpd.tee.name; OP-TEE
+ * has no other TEE to connect to.
+ */
+static TEE_Result test_api_v1_4(void)
+{
+	static const TEE_UUID uuid = TA_OS_TEST_UUID;
+	static const struct {
+		const char *tee;
+		TEE_Result res;
+	} cases[] = {
+		{ NULL, TEE_SUCCESS },
+		{ "optee-tz", TEE_SUCCESS },
+		{ "another-tee", TEE_ERROR_ITEM_NOT_FOUND },
+		{ "\xc0\xaf", TEE_ERROR_BAD_FORMAT },	/* overlong '/' */
+	};
+	static const char * const rollback[] = {
+		"gpd.tee.trustedStorage.private.rollbackProtection",
+		"gpd.tee.trustedStorage.antiRollback.protectionLevel",
+		"gpd.tee.trustedStorage.rollbackDetection.protectionLevel",
+	};
+	uint32_t level[ARRAY_SIZE(rollback)] = { };
+	TEE_TASessionHandle sess = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	char apiversion[16] = { };
+	size_t apiversion_len = sizeof(apiversion);
+	uint32_t version = 0;
+	uint32_t origin = 0;
+	size_t n = 0;
+
+	res = TEE_GetPropertyAsU32(TEE_PROPSET_TEE_IMPLEMENTATION,
+				   "gpd.tee.internalCore.version", &version);
+	if (res)
+		return res;
+	if (version != 0x01040000) {
+		EMSG("gpd.tee.internalCore.version %#"PRIx32, version);
+		return TEE_ERROR_GENERIC;
+	}
+
+	res = TEE_GetPropertyAsString(TEE_PROPSET_TEE_IMPLEMENTATION,
+				      "gpd.tee.apiversion", apiversion,
+				      &apiversion_len);
+	if (res)
+		return res;
+	if (strcmp(apiversion, "1.4")) {
+		EMSG("gpd.tee.apiversion \"%s\"", apiversion);
+		return TEE_ERROR_GENERIC;
+	}
+
+	/* The per-storage property and the deprecated ones agree */
+	for (n = 0; n < ARRAY_SIZE(rollback); n++) {
+		res = TEE_GetPropertyAsU32(TEE_PROPSET_TEE_IMPLEMENTATION,
+					   rollback[n], &level[n]);
+		if (res) {
+			EMSG("%s: %#"PRIx32, rollback[n], res);
+			return res;
+		}
+		if (level[n] != level[0]) {
+			EMSG("%s %"PRIu32", %s %"PRIu32, rollback[n], level[n],
+			     rollback[0], level[0]);
+			return TEE_ERROR_GENERIC;
+		}
+	}
+
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		sess = (TEE_TASessionHandle)1;
+		origin = 0;
+		res = TEE_OpenRemoteTASession(cases[n].tee, &uuid,
+					      TEE_TIMEOUT_INFINITE, 0, NULL,
+					      &sess, &origin);
+		if (res != cases[n].res) {
+			EMSG("case %zu: %#"PRIx32", expected %#"PRIx32,
+			     n, res, cases[n].res);
+			return TEE_ERROR_GENERIC;
+		}
+		if (res == TEE_SUCCESS) {
+			TEE_CloseTASession(sess);
+			continue;
+		}
+		if (sess != TEE_HANDLE_NULL || origin != TEE_ORIGIN_TEE) {
+			EMSG("case %zu: session %p, origin %#"PRIx32,
+			     n, (void *)sess, origin);
+			return TEE_ERROR_GENERIC;
+		}
+	}
+
+	return TEE_SUCCESS;
+}
+
+/*
  * gpd.tee.implementationStack is a CBOR gp_tee_pathList: OP-TEE gives the
  * minimal one, a single path item named as gpd.tee.name. Its hash property
  * is the SHA-256 of it.
@@ -615,6 +707,10 @@ static TEE_Result test_properties(void)
 		{"gpd.tee.cryptography.octa", P_TYPE_BOOL},
 		{"gpd.tee.cryptography.sec", P_TYPE_BOOL},
 		{"gpd.tee.trustedStorage.antiRollback.protectionLevel", P_TYPE_INT},
+		{"gpd.tee.trustedStorage.private.rollbackProtection",
+		 P_TYPE_INT},
+		{"gpd.tee.trustedStorage.rollbackDetection.protectionLevel",
+		 P_TYPE_INT},
 		{"gpd.tee.trustedos.implementation.version", P_TYPE_STRING},
 		{"gpd.tee.trustedos.implementation.binaryversion", P_TYPE_INT},
 		{"gpd.tee.trustedos.manufacturer", P_TYPE_STRING},
@@ -670,6 +766,10 @@ static TEE_Result test_properties(void)
 	}
 
 	res = test_implementation_stack();
+	if (res != TEE_SUCCESS)
+		goto cleanup_return;
+
+	res = test_api_v1_4();
 	if (res != TEE_SUCCESS)
 		goto cleanup_return;
 
