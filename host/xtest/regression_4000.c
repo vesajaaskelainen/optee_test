@@ -8784,10 +8784,12 @@ next:
 }
 #endif /* OPENSSL_FOUND */
 
+static TEEC_Result ta_crypt_cmd_mask_panics(TEEC_Session *s, uint32_t mask,
+					    bool *state);
+
 /*
- * Parameters the core must refuse with external mu. A refused parameter
- * panics the TA: invoke directly (the helpers expect errors from the TA)
- * and open a new session.
+ * Parameters the core must refuse with external mu. With Panics masked
+ * the refusal is TEE_PANIC_BAD_PARAMETERS and the TA goes on.
  */
 static void xtest_tee_test_4022_mu_refused(ADBG_Case_t *c, TEEC_Session *s)
 {
@@ -8810,19 +8812,22 @@ static void xtest_tee_test_4022_mu_refused(ADBG_Case_t *c, TEEC_Session *s)
 		{ "b = 1", 1, 1, 64, false, false, false },
 		{ "given twice", 1, 0, 64, false, false, true },
 	};
-	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
-	TEE_OperationHandle oph = TEE_HANDLE_NULL;
 	TEE_ObjectHandle key = TEE_HANDLE_NULL;
 	TEE_Attribute params[3] = { };
-	uint32_t ret_orig = 0;
 	size_t num_params = 0;
-	uint8_t *buf = NULL;
-	size_t blen = 0;
+	bool state = false;
+	size_t len = 0;
 	size_t n = 0;
 
+	Do_ADBG_BeginSubCase(c, "ML-DSA external mu: refused parameters");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1,
+								  &state)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk, v->pk_len,
+			     &key)))
+		goto out;
+
 	for (n = 0; n < ARRAY_SIZE(cases); n++) {
-		Do_ADBG_BeginSubCase(c, "ML-DSA external mu refused: %s",
-				     cases[n].name);
 		num_params = 0;
 		xtest_add_attr_value(&num_params, params,
 				     TEE_ATTR_MLDSA_EXTERNAL_MU, cases[n].a,
@@ -8838,54 +8843,25 @@ static void xtest_tee_test_4022_mu_refused(ADBG_Case_t *c, TEEC_Session *s)
 					     TEE_ATTR_MLDSA_PREHASH,
 					     TEE_ALG_SHA256, 0);
 
-		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
-			mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk,
-				     v->pk_len, &key)) ||
-		    !ADBG_EXPECT_TEEC_SUCCESS(c,
-			ta_crypt_cmd_allocate_operation(c, s, &oph,
-							TEE_ALG_MLDSA,
-							TEE_MODE_SIGN, v->ps)) ||
-		    !ADBG_EXPECT_TEEC_SUCCESS(c,
-			ta_crypt_cmd_set_operation_key(c, s, oph, key)) ||
-		    !ADBG_EXPECT_TEEC_SUCCESS(c,
-			pack_attrs(params, num_params, &buf, &blen)))
-			goto next;
-
-		memset(&op, 0, sizeof(op));
-		op.params[0].value.a = (uint32_t)(uintptr_t)oph;
-		op.params[1].tmpref.buffer = buf;
-		op.params[1].tmpref.size = blen;
-		op.params[2].tmpref.buffer = (void *)v->msg;
-		op.params[2].tmpref.size = cases[n].mu_len;
-		op.params[3].tmpref.buffer = sig;
-		op.params[3].tmpref.size = sizeof(sig);
-		op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
-						 TEEC_MEMREF_TEMP_INPUT,
-						 TEEC_MEMREF_TEMP_INPUT,
-						 TEEC_MEMREF_TEMP_OUTPUT);
-		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
-			TEEC_InvokeCommand(s,
-					   TA_CRYPT_CMD_ASYMMETRIC_SIGN_DIGEST,
-					   &op, &ret_orig));
-		ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE, ret_orig);
-		free(buf);
-		buf = NULL;
-		/* The TA is gone and with it the key and the operation */
-		key = TEE_HANDLE_NULL;
-		oph = TEE_HANDLE_NULL;
-		TEEC_CloseSession(s);
-		ADBG_EXPECT_TEEC_SUCCESS(c,
-			xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
-						&ret_orig));
-next:
-		if (oph != TEE_HANDLE_NULL)
-			ta_crypt_cmd_free_operation(c, s, oph);
-		if (key != TEE_HANDLE_NULL)
-			ta_crypt_cmd_free_transient_object(c, s, key);
-		key = TEE_HANDLE_NULL;
-		oph = TEE_HANDLE_NULL;
-		Do_ADBG_EndSubCase(c, NULL);
+		len = sizeof(sig);
+		if (!ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+			mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+				      num_params, v->msg, cases[n].mu_len,
+				      sig, &len)))
+			Do_ADBG_Log("refused case: %s", cases[n].name);
 	}
+
+	/* The TA is still there: mu itself is signed */
+	num_params = mldsa_mu_params(params);
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			      num_params, v->msg, v->msg_len, sig, &len));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+	Do_ADBG_EndSubCase(c, NULL);
 }
 
 static void xtest_tee_test_4022(ADBG_Case_t *c)
@@ -8922,6 +8898,8 @@ ADBG_CASE_DEFINE(regression, 4022, xtest_tee_test_4022,
 #ifdef TEE_ALG_MLKEM
 static TEEC_Result ta_crypt_cmd_kem(ADBG_Case_t *c, TEEC_Session *s,
 				    uint32_t cmd, TEE_OperationHandle oph,
+				    const TEE_Attribute *params,
+				    uint32_t param_count,
 				    TEE_ObjectHandle session_key,
 				    uint32_t key_size, void *ct,
 				    size_t *ct_len)
@@ -8932,7 +8910,7 @@ static TEEC_Result ta_crypt_cmd_kem(ADBG_Case_t *c, TEEC_Session *s,
 	uint8_t *buf = NULL;
 	size_t blen = 0;
 
-	res = pack_attrs(NULL, 0, &buf, &blen);
+	res = pack_attrs(params, param_count, &buf, &blen);
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		return res;
 
@@ -8991,8 +8969,8 @@ static TEEC_Result mlkem_kem(ADBG_Case_t *c, TEEC_Session *s, uint32_t mode,
 		goto out;
 	res = ta_crypt_cmd_kem(c, s, mode == TEE_MODE_ENCAPSULATE ?
 			       TA_CRYPT_CMD_ENCAPSULATE_KEY :
-			       TA_CRYPT_CMD_DECAPSULATE_KEY, op, sk, 256, ct,
-			       ct_len);
+			       TA_CRYPT_CMD_DECAPSULATE_KEY, op, NULL, 0, sk, 256,
+			       ct, ct_len);
 	if (!res) {
 		res = ta_crypt_cmd_get_object_buffer_attribute(c, s, sk,
 				TEE_ATTR_SECRET_VALUE, ss, &ss_len);
@@ -9322,6 +9300,83 @@ out:
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/*
+ * ML-KEM takes no operation parameter. With Panics masked, one is refused
+ * with TEE_PANIC_BAD_PARAMETERS by both functions and the TA goes on.
+ */
+static void xtest_tee_test_4023_masked(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static uint8_t ct[1088];
+	TEE_OperationHandle enc = TEE_HANDLE_NULL;
+	TEE_OperationHandle dec = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle sk = TEE_HANDLE_NULL;
+	TEE_ObjectHandle sk2 = TEE_HANDLE_NULL;
+	TEE_Attribute bad[1] = { };
+	size_t num_bad = 0;
+	size_t ct_len = 0;
+	bool state = false;
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM-768 with Panics masked");
+	xtest_add_attr_value(&num_bad, bad, TEE_ATTR_MLDSA_HEDGE, 0, 0);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1,
+								  &state)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLKEM_KEYPAIR, 768, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key, 768, NULL, 0)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &enc, TEE_ALG_MLKEM,
+						TEE_MODE_ENCAPSULATE, 768)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &dec, TEE_ALG_MLKEM,
+						TEE_MODE_DECAPSULATE, 768)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, enc, key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, dec, key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_GENERIC_SECRET, 256, &sk)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_GENERIC_SECRET, 256, &sk2)))
+		goto out;
+
+	/* Encapsulation fills sk, decapsulation a still empty sk2 */
+	ct_len = sizeof(ct);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+		ta_crypt_cmd_kem(c, s, TA_CRYPT_CMD_ENCAPSULATE_KEY, enc, bad,
+				 num_bad, sk, 256, ct, &ct_len));
+	ct_len = sizeof(ct);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_kem(c, s, TA_CRYPT_CMD_ENCAPSULATE_KEY, enc, NULL,
+				 0, sk, 256, ct, &ct_len))) {
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+			ta_crypt_cmd_kem(c, s, TA_CRYPT_CMD_DECAPSULATE_KEY,
+					 dec, bad, num_bad, sk2, 256, ct,
+					 &ct_len));
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_kem(c, s, TA_CRYPT_CMD_DECAPSULATE_KEY,
+					 dec, NULL, 0, sk2, 256, ct,
+					 &ct_len));
+	}
+out:
+	if (sk != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, sk);
+	if (sk2 != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, sk2);
+	if (enc != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, enc);
+	if (dec != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, dec);
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
 static void xtest_tee_test_4023(ADBG_Case_t *c)
 {
 	TEEC_Session session = { };
@@ -9341,6 +9396,7 @@ static void xtest_tee_test_4023(ADBG_Case_t *c)
 	xtest_tee_test_4023_vectors(c, &session);
 	xtest_tee_test_4023_generated(c, &session);
 	xtest_tee_test_4023_attrs(c, &session);
+	xtest_tee_test_4023_masked(c, &session);
 out:
 	TEEC_CloseSession(&session);
 }
