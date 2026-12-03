@@ -12600,3 +12600,122 @@ out_close_lib:
 ADBG_CASE_DEFINE(pkcs11, 1039, xtest_pkcs11_test_1039,
 		 "PKCS11: C_VerifySignature*() (PKCS#11 v3.2)");
 
+/*
+ * A generic secret used with two HMAC mechanisms, a short one and one
+ * longer than the TEE takes (hashed first): values from Python's hmac.
+ */
+static const uint8_t gen_hmac_msg[] =
+	"The quick brown fox jumps over the lazy dog";
+static const uint8_t gen_sha256_short[] = {
+	0xf8, 0x7a, 0xd2, 0x56, 0x15, 0x1f, 0xc7, 0xb4,
+	0xc5, 0xdf, 0xfa, 0x4a, 0xdb, 0x3e, 0xbe, 0x91,
+	0x1a, 0x8e, 0xeb, 0x8a, 0x8e, 0xbd, 0xee, 0x3c,
+	0x2a, 0x4a, 0x8e, 0x5f, 0x5e, 0xc0, 0x2c, 0x32,
+};
+
+static const uint8_t gen_sha512_short[] = {
+	0x06, 0x23, 0xd5, 0x1f, 0x88, 0x27, 0x17, 0xef,
+	0xa3, 0x60, 0xaa, 0x22, 0x17, 0xd0, 0xb5, 0x54,
+	0xb5, 0x7e, 0xa0, 0x18, 0xeb, 0x51, 0x81, 0x78,
+	0xb2, 0x30, 0x45, 0x94, 0x1a, 0x6a, 0xe2, 0x44,
+	0x50, 0xaf, 0x5c, 0x98, 0x0f, 0x6e, 0xbc, 0xa9,
+	0x4c, 0xa5, 0x31, 0x4a, 0x85, 0x90, 0x99, 0x1b,
+	0x4e, 0xab, 0x6d, 0xaa, 0x3f, 0x0c, 0x10, 0x93,
+	0x45, 0x43, 0x3f, 0x44, 0xee, 0x23, 0x4d, 0x00,
+};
+
+static const uint8_t gen_sha256_long[] = {
+	0x84, 0x4b, 0x33, 0xb7, 0x33, 0x85, 0x7d, 0x1d,
+	0x5a, 0x82, 0x57, 0x95, 0x9f, 0x88, 0x8f, 0x17,
+	0xc7, 0x68, 0xa3, 0x11, 0xff, 0x0a, 0x1b, 0x60,
+	0xd4, 0x35, 0xad, 0xa3, 0xfa, 0x1f, 0x9c, 0x1e,
+};
+
+static const uint8_t gen_sha512_long[] = {
+	0x60, 0x8e, 0x35, 0xad, 0x25, 0x46, 0xb1, 0x0b,
+	0xf9, 0x1e, 0x0e, 0xe8, 0xef, 0xd6, 0x15, 0x09,
+	0x47, 0x5d, 0xb2, 0xca, 0xad, 0x25, 0xf6, 0xec,
+	0x9c, 0x5b, 0x86, 0xc6, 0x32, 0x0e, 0xa5, 0x6d,
+	0x44, 0xd8, 0x17, 0xc2, 0x6e, 0xdd, 0x9d, 0x65,
+	0x6e, 0x44, 0x5c, 0xe0, 0xcb, 0xb9, 0xde, 0x17,
+	0xc0, 0x81, 0x52, 0xf8, 0x30, 0xa7, 0x91, 0x76,
+	0x8c, 0xe4, 0x17, 0x29, 0x4f, 0xb7, 0xd9, 0x22,
+};
+
+
+static CK_BBOOL cktest_gen_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_gen_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_gen_generic = CKK_GENERIC_SECRET;
+
+static void cktest_gen_hmac(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			    CK_OBJECT_HANDLE key, CK_MECHANISM_TYPE type,
+			    const uint8_t *expected, size_t expected_len)
+{
+	CK_MECHANISM mech = { type, NULL, 0 };
+	uint8_t out[64] = { };
+	CK_ULONG len = sizeof(out);
+
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mech, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Sign(session, (void *)gen_hmac_msg,
+					sizeof(gen_hmac_msg) - 1, out, &len)))
+		ADBG_EXPECT_BUFFER(c, expected, expected_len, out, len);
+}
+
+static void xtest_pkcs11_test_1040(ADBG_Case_t *c)
+{
+	static uint8_t value[200];
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_gen_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_gen_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, value, 0 },
+		{ CKA_SIGN, &cktest_gen_true, sizeof(CK_BBOOL) },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "Generic secret of 32 bytes, SHA-256 then SHA-512 HMAC");
+	for (n = 0; n < 32; n++)
+		value[n] = n;
+	tmpl[2].ulValueLen = 32;
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						ARRAY_SIZE(tmpl), &key))) {
+		cktest_gen_hmac(c, session, key, CKM_SHA256_HMAC,
+				gen_sha256_short, sizeof(gen_sha256_short));
+		cktest_gen_hmac(c, session, key, CKM_SHA512_HMAC,
+				gen_sha512_short, sizeof(gen_sha512_short));
+		cktest_gen_hmac(c, session, key, CKM_SHA256_HMAC,
+				gen_sha256_short, sizeof(gen_sha256_short));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Generic secret of 200 bytes, SHA-256 then SHA-512 HMAC");
+	for (n = 0; n < sizeof(value); n++)
+		value[n] = 3 * n + 1;
+	tmpl[2].ulValueLen = sizeof(value);
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, tmpl,
+						ARRAY_SIZE(tmpl), &key))) {
+		cktest_gen_hmac(c, session, key, CKM_SHA256_HMAC,
+				gen_sha256_long, sizeof(gen_sha256_long));
+		cktest_gen_hmac(c, session, key, CKM_SHA512_HMAC,
+				gen_sha512_long, sizeof(gen_sha512_long));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1040, xtest_pkcs11_test_1040,
+		 "PKCS11: generic secret with several HMAC mechanisms");
