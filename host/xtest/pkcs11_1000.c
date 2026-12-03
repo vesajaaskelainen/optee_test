@@ -12037,11 +12037,95 @@ static void test_mldsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 					       sizeof(msg), sig, sig_len)))
 		goto out;
 
-	/* Pure ML-DSA is single-part */
-	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &pure, priv)))
+	/*
+	 * Pure ML-DSA in parts: the token absorbs the parts into mu. Signed
+	 * deterministically, the signature is the one-shot one, whether the
+	 * key has its expanded form or only its seed.
+	 */
+	sig_len = sizeof(sig);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg,
+					     sizeof(msg), sig, &sig_len)))
+		goto out;
+	for (i = 0; i < 3; i++) {
+		sig2_len = sizeof(sig2);
+		if (!ADBG_EXPECT_CK_OK(c, mldsa_sign_multi(session, &pure_det,
+							   i ? imp[i - 1] :
+							   priv, msg,
+							   sizeof(msg), sig2,
+							   &sig2_len)) ||
+		    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len))
+			goto out;
+	}
+
+	/* A size query before the final part, then the signature */
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, &pure_det, priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_SignUpdate(session, (CK_BYTE_PTR)msg,
+					       sizeof(msg))))
+		goto out;
+	sig2_len = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_SignFinal(session, NULL, &sig2_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig2_len, ==, set->sig_len))
+		goto out;
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, C_SignFinal(session, sig2, &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len))
+		goto out;
+
+	/* The empty message, given as no part at all */
+	sig_len = sizeof(sig);
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg, 0,
+					     sig, &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_SignInit(session, &pure_det, priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_SignFinal(session, sig2, &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len))
+		goto out;
+
+	/* Hedged in parts, verified in one part */
+	sig_len = sizeof(sig);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign_multi(session, &pure, priv, msg,
+						   sizeof(msg), sig,
+						   &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure, pub, msg,
+					       sizeof(msg), sig, sig_len)))
+		goto out;
+
+	/* Verification in parts with C_VerifySignature*() (v3.2) */
+	for (i = 0; i < 2; i++) {
+		CK_OBJECT_HANDLE vkey = i ? imp[3] : pub;
+
+		if (!ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &pure,
+								vkey, sig,
+								sig_len)) ||
+		    !ADBG_EXPECT_CK_OK(c, C_VerifySignatureUpdate(session,
+						(CK_BYTE_PTR)msg, 7)) ||
+		    !ADBG_EXPECT_CK_OK(c, C_VerifySignatureUpdate(session,
+						(CK_BYTE_PTR)msg + 7,
+						sizeof(msg) - 7)) ||
+		    !ADBG_EXPECT_CK_OK(c, C_VerifySignatureFinal(session)))
+			goto out;
+	}
+	sig[0] ^= 1;
+	if (ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &pure, pub,
+						       sig, sig_len)) &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifySignatureUpdate(session,
+							 (CK_BYTE_PTR)msg,
+							 sizeof(msg))))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				      C_VerifySignatureFinal(session));
+	sig[0] ^= 1;
+
+	/*
+	 * v3.2 Table 280 footnote 1: C_Verify() is single part for
+	 * CKM_ML_DSA (the v3.3 draft lifts this)
+	 */
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &pure, pub)))
 		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
-				      C_SignUpdate(session, (CK_BYTE_PTR)msg,
-						   sizeof(msg)));
+				      C_VerifyUpdate(session, (CK_BYTE_PTR)msg,
+						     sizeof(msg)));
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &pure, pub)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
+				      C_VerifyFinal(session, sig, sig_len));
 out:
 	for (i = 0; i < ARRAY_SIZE(imp); i++)
 		if (imp[i])
