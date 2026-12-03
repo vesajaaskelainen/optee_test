@@ -12719,3 +12719,327 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1040, xtest_pkcs11_test_1040,
 		 "PKCS11: generic secret with several HMAC mechanisms");
+/*
+ * SHA-3 digests and HMAC: values computed with Python 3.14 hashlib / hmac
+ * (FIPS 202 SHA-3, RFC 2104 HMAC).
+ */
+static const uint8_t sha3_msg[] = "The quick brown fox jumps over the lazy dog";
+static const uint8_t sha3_224_digest[] = {
+	0xd1, 0x5d, 0xad, 0xce, 0xaa, 0x4d, 0x5d, 0x7b,
+	0xb3, 0xb4, 0x8f, 0x44, 0x64, 0x21, 0xd5, 0x42,
+	0xe0, 0x8a, 0xd8, 0x88, 0x73, 0x05, 0xe2, 0x8d,
+	0x58, 0x33, 0x57, 0x95,
+};
+
+static const uint8_t sha3_224_hmac[] = {
+	0xc0, 0x58, 0xb4, 0xac, 0xe7, 0xa2, 0x4b, 0x83,
+	0x46, 0x0c, 0x1c, 0xb5, 0x9a, 0x43, 0xc7, 0x77,
+	0xa2, 0xb9, 0x27, 0xb7, 0xff, 0xb4, 0xb9, 0x76,
+	0xcc, 0x26, 0x37, 0x7e,
+};
+
+static const uint8_t sha3_256_digest[] = {
+	0x69, 0x07, 0x0d, 0xda, 0x01, 0x97, 0x5c, 0x8c,
+	0x12, 0x0c, 0x3a, 0xad, 0xa1, 0xb2, 0x82, 0x39,
+	0x4e, 0x7f, 0x03, 0x2f, 0xa9, 0xcf, 0x32, 0xf4,
+	0xcb, 0x22, 0x59, 0xa0, 0x89, 0x7d, 0xfc, 0x04,
+};
+
+static const uint8_t sha3_256_hmac[] = {
+	0x14, 0x7d, 0x75, 0x80, 0xb7, 0x4b, 0xe7, 0x3a,
+	0x6c, 0x11, 0x7f, 0x33, 0x20, 0x56, 0x8d, 0xdf,
+	0x71, 0x83, 0x48, 0x93, 0xda, 0xaa, 0x46, 0x31,
+	0x89, 0x4a, 0xde, 0x39, 0xca, 0x08, 0xe7, 0x09,
+};
+
+static const uint8_t sha3_384_digest[] = {
+	0x70, 0x63, 0x46, 0x5e, 0x08, 0xa9, 0x3b, 0xce,
+	0x31, 0xcd, 0x89, 0xd2, 0xe3, 0xca, 0x8f, 0x60,
+	0x24, 0x98, 0x69, 0x6e, 0x25, 0x35, 0x92, 0xed,
+	0x26, 0xf0, 0x7b, 0xf7, 0xe7, 0x03, 0xcf, 0x32,
+	0x85, 0x81, 0xe1, 0x47, 0x1a, 0x7b, 0xa7, 0xab,
+	0x11, 0x9b, 0x1a, 0x9e, 0xbd, 0xf8, 0xbe, 0x41,
+};
+
+static const uint8_t sha3_384_hmac[] = {
+	0xe8, 0x42, 0x27, 0xce, 0x70, 0xf5, 0xf1, 0xa9,
+	0xbf, 0x77, 0xc6, 0x4d, 0x32, 0x13, 0x13, 0x38,
+	0xae, 0xcb, 0x94, 0x34, 0x22, 0x32, 0xd4, 0x30,
+	0x81, 0xb9, 0xfe, 0x53, 0x5a, 0x7a, 0x61, 0x1d,
+	0x05, 0xf7, 0x92, 0xd5, 0x95, 0xfd, 0x4d, 0xc5,
+	0xd9, 0x68, 0x98, 0x14, 0x83, 0x64, 0x1e, 0x7a,
+};
+
+static const uint8_t sha3_512_digest[] = {
+	0x01, 0xde, 0xdd, 0x5d, 0xe4, 0xef, 0x14, 0x64,
+	0x24, 0x45, 0xba, 0x5f, 0x5b, 0x97, 0xc1, 0x5e,
+	0x47, 0xb9, 0xad, 0x93, 0x13, 0x26, 0xe4, 0xb0,
+	0x72, 0x7c, 0xd9, 0x4c, 0xef, 0xc4, 0x4f, 0xff,
+	0x23, 0xf0, 0x7b, 0xf5, 0x43, 0x13, 0x99, 0x39,
+	0xb4, 0x91, 0x28, 0xca, 0xf4, 0x36, 0xdc, 0x1b,
+	0xde, 0xe5, 0x4f, 0xcb, 0x24, 0x02, 0x3a, 0x08,
+	0xd9, 0x40, 0x3f, 0x9b, 0x4b, 0xf0, 0xd4, 0x50,
+};
+
+static const uint8_t sha3_512_hmac[] = {
+	0xaa, 0xfc, 0x05, 0x84, 0x7f, 0x40, 0x3a, 0x0e,
+	0xdc, 0x4d, 0x2f, 0x5c, 0x07, 0x86, 0xd7, 0x05,
+	0x1a, 0xb0, 0xa9, 0x09, 0x99, 0x7f, 0x7b, 0xa7,
+	0xcf, 0x58, 0x95, 0xc5, 0xd4, 0x62, 0xc7, 0xd5,
+	0x8a, 0x22, 0x96, 0x4d, 0x0c, 0x08, 0x4a, 0xab,
+	0xbc, 0xbb, 0x8b, 0xf7, 0x13, 0xe4, 0x65, 0x94,
+	0xe6, 0x6d, 0xd4, 0x88, 0x54, 0x79, 0x51, 0x54,
+	0xe9, 0xc4, 0xeb, 0xb6, 0xb9, 0x37, 0xa7, 0x0a,
+};
+
+static const uint8_t sha3_256_hmac_long140[] = {
+	0xd4, 0xe2, 0x5f, 0x2f, 0x07, 0x28, 0xb1, 0x49,
+	0xad, 0x7d, 0x4b, 0x67, 0xff, 0xf4, 0x5b, 0x6e,
+	0xc3, 0xef, 0x1e, 0x46, 0xea, 0xaa, 0xf4, 0xa2,
+	0xc3, 0x13, 0x84, 0x34, 0xcb, 0x89, 0xba, 0x1f,
+};
+
+static const uint8_t sha3_512_hmac_long140[] = {
+	0x28, 0xe4, 0xdf, 0xc1, 0xc5, 0xeb, 0xde, 0x7a,
+	0x70, 0x17, 0x37, 0xb8, 0x02, 0x39, 0x32, 0xc2,
+	0xc1, 0xbe, 0x32, 0xb3, 0xdf, 0x81, 0x43, 0x3d,
+	0x52, 0x02, 0x67, 0x65, 0x9b, 0x4b, 0xee, 0x61,
+	0xed, 0xcf, 0xef, 0x77, 0x9f, 0x50, 0xe5, 0xb1,
+	0xf5, 0xd2, 0x29, 0xdb, 0xd4, 0xd3, 0x36, 0x7f,
+	0x9c, 0xec, 0x23, 0x35, 0xe7, 0xfb, 0x2d, 0xcd,
+	0xc3, 0xc9, 0xc9, 0x66, 0x42, 0x6e, 0x84, 0xca,
+};
+
+static CK_BBOOL cktest_s3_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_s3_secret = CKO_SECRET_KEY;
+
+struct cktest_sha3 {
+	unsigned int bits;
+	CK_MECHANISM_TYPE digest;
+	CK_MECHANISM_TYPE hmac;
+	CK_MECHANISM_TYPE hmac_general;
+	CK_KEY_TYPE key_type;
+	const uint8_t *digest_val;
+	const uint8_t *hmac_val;
+	size_t len;
+};
+
+static CK_RV cktest_s3_key(CK_SESSION_HANDLE session, CK_KEY_TYPE *type,
+			   const uint8_t *value, size_t len,
+			   CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_s3_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, type, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, (void *)value, len },
+		{ CKA_SIGN, &cktest_s3_true, sizeof(CK_BBOOL) },
+		{ CKA_VERIFY, &cktest_s3_true, sizeof(CK_BBOOL) },
+	};
+
+	return C_CreateObject(session, tmpl, ARRAY_SIZE(tmpl), key);
+}
+
+static CK_RV cktest_s3_hmac(CK_SESSION_HANDLE session, CK_MECHANISM *mech,
+			    CK_OBJECT_HANDLE key, uint8_t *out, CK_ULONG *len)
+{
+	CK_RV rv = C_SignInit(session, mech, key);
+
+	if (!rv)
+		rv = C_Sign(session, (void *)sha3_msg, sizeof(sha3_msg) - 1,
+			    out, len);
+	return rv;
+}
+
+static void cktest_s3_run(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			  CK_SLOT_ID slot, const struct cktest_sha3 *t)
+{
+	static uint8_t key_value[32];
+	CK_MECHANISM digest = { t->digest, NULL, 0 };
+	CK_MECHANISM hmac = { t->hmac, NULL, 0 };
+	CK_ULONG general_len = 16;
+	CK_MECHANISM general = {
+		t->hmac_general, &general_len, sizeof(general_len),
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_KEY_TYPE type = t->key_type;
+	uint8_t out[64] = { };
+	CK_ULONG len = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "SHA3-%u digest and HMAC", t->bits);
+
+	for (n = 0; n < sizeof(key_value); n++)
+		key_value[n] = n;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, t->digest,
+						     &info)) ||
+	    !ADBG_EXPECT_TRUE(c, !!(info.flags & CKF_DIGEST)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, t->hmac, &info)) ||
+	    !ADBG_EXPECT_TRUE(c, (info.flags & (CKF_SIGN | CKF_VERIFY)) ==
+				 (CKF_SIGN | CKF_VERIFY)))
+		goto out;
+
+	/* Digest in one part and in two */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DigestInit(session, &digest)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Digest(session, (void *)sha3_msg,
+					  sizeof(sha3_msg) - 1, out, &len)))
+		ADBG_EXPECT_BUFFER(c, t->digest_val, t->len, out, len);
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DigestInit(session, &digest)) &&
+	    ADBG_EXPECT_CK_OK(c, C_DigestUpdate(session, (void *)sha3_msg,
+						10)) &&
+	    ADBG_EXPECT_CK_OK(c, C_DigestUpdate(session,
+						(void *)(sha3_msg + 10),
+						sizeof(sha3_msg) - 11)) &&
+	    ADBG_EXPECT_CK_OK(c, C_DigestFinal(session, out, &len)))
+		ADBG_EXPECT_BUFFER(c, t->digest_val, t->len, out, len);
+
+	/* HMAC with a key of the matching type */
+	if (!ADBG_EXPECT_CK_OK(c, cktest_s3_key(session, &type, key_value,
+						sizeof(key_value), &key)))
+		goto out;
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &hmac, key, out,
+						&len)))
+		ADBG_EXPECT_BUFFER(c, t->hmac_val, t->len, out, len);
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &hmac, key)) &&
+	    ADBG_EXPECT_CK_OK(c, C_SignUpdate(session, (void *)sha3_msg, 3)) &&
+	    ADBG_EXPECT_CK_OK(c, C_SignUpdate(session, (void *)(sha3_msg + 3),
+					      sizeof(sha3_msg) - 4)) &&
+	    ADBG_EXPECT_CK_OK(c, C_SignFinal(session, out, &len)))
+		ADBG_EXPECT_BUFFER(c, t->hmac_val, t->len, out, len);
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &hmac, key)))
+		ADBG_EXPECT_CK_OK(c, C_Verify(session, (void *)sha3_msg,
+					      sizeof(sha3_msg) - 1,
+					      (void *)t->hmac_val, t->len));
+	memcpy(out, t->hmac_val, t->len);
+	out[0] ^= 1;
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &hmac, key)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				      C_Verify(session, (void *)sha3_msg,
+					       sizeof(sha3_msg) - 1, out,
+					       t->len));
+
+	/* HMAC_GENERAL: the first 16 bytes */
+	len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &general, key, out,
+						&len)))
+		ADBG_EXPECT_BUFFER(c, t->hmac_val, general_len, out, len);
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &general, key)))
+		ADBG_EXPECT_CK_OK(c, C_Verify(session, (void *)sha3_msg,
+					      sizeof(sha3_msg) - 1,
+					      (void *)t->hmac_val,
+					      general_len));
+out:
+	if (key != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cktest_s3_keys(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static uint8_t long_value[140];
+	CK_MECHANISM hmac256 = { CKM_SHA3_256_HMAC, NULL, 0 };
+	CK_MECHANISM hmac512 = { CKM_SHA3_512_HMAC, NULL, 0 };
+	CK_KEY_TYPE generic = CKK_GENERIC_SECRET;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t key_value[32] = { };
+	uint8_t out[64] = { };
+	CK_ULONG len = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "SHA-3 HMAC with generic and long keys");
+
+	/* A generic secret serves any HMAC */
+	for (n = 0; n < sizeof(key_value); n++)
+		key_value[n] = n;
+	if (ADBG_EXPECT_CK_OK(c, cktest_s3_key(session, &generic, key_value,
+					       sizeof(key_value), &key))) {
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &hmac256,
+							key, out, &len)))
+			ADBG_EXPECT_BUFFER(c, sha3_256_hmac,
+					   sizeof(sha3_256_hmac), out, len);
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+
+	/*
+	 * Longer than the TEE takes and than the block (136 / 72 bytes):
+	 * hashed first, as HMAC does
+	 */
+	for (n = 0; n < sizeof(long_value); n++)
+		long_value[n] = 7 * n;
+	if (ADBG_EXPECT_CK_OK(c, cktest_s3_key(session, &generic, long_value,
+					       sizeof(long_value), &key))) {
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &hmac256,
+							key, out, &len)))
+			ADBG_EXPECT_BUFFER(c, sha3_256_hmac_long140,
+					   sizeof(sha3_256_hmac_long140), out,
+					   len);
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &hmac512,
+							key, out, &len)))
+			ADBG_EXPECT_BUFFER(c, sha3_512_hmac_long140,
+					   sizeof(sha3_512_hmac_long140), out,
+					   len);
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+
+	/*
+	 * Longer than the TEE takes, not longer than the SHA3-256 block:
+	 * neither usable as it is nor to be hashed
+	 */
+	for (n = 0; n < 130; n++)
+		long_value[n] = 5 * n;
+	if (ADBG_EXPECT_CK_OK(c, cktest_s3_key(session, &generic, long_value,
+					       130, &key))) {
+		ADBG_EXPECT_CK_RESULT(c, CKR_KEY_SIZE_RANGE,
+				      C_SignInit(session, &hmac256, key));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+	}
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1041(ADBG_Case_t *c)
+{
+	static const struct cktest_sha3 tests[] = {
+		{ 224, CKM_SHA3_224, CKM_SHA3_224_HMAC,
+		  CKM_SHA3_224_HMAC_GENERAL, CKK_SHA3_224_HMAC,
+		  sha3_224_digest, sha3_224_hmac, 28 },
+		{ 256, CKM_SHA3_256, CKM_SHA3_256_HMAC,
+		  CKM_SHA3_256_HMAC_GENERAL, CKK_SHA3_256_HMAC,
+		  sha3_256_digest, sha3_256_hmac, 32 },
+		{ 384, CKM_SHA3_384, CKM_SHA3_384_HMAC,
+		  CKM_SHA3_384_HMAC_GENERAL, CKK_SHA3_384_HMAC,
+		  sha3_384_digest, sha3_384_hmac, 48 },
+		{ 512, CKM_SHA3_512, CKM_SHA3_512_HMAC,
+		  CKM_SHA3_512_HMAC_GENERAL, CKK_SHA3_512_HMAC,
+		  sha3_512_digest, sha3_512_hmac, 64 },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(tests); n++)
+		cktest_s3_run(c, session, slot, tests + n);
+	cktest_s3_keys(c, session);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1041, xtest_pkcs11_test_1041,
+		 "PKCS11: SHA-3 digests and HMAC");
