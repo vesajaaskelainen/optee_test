@@ -25,6 +25,9 @@
 #include <nist/186-2ecdsatestvectors.h>
 
 #include <assert.h>
+#ifdef OPENSSL_FOUND
+#include <openssl/evp.h>
+#endif
 
 static TEEC_Result ta_crypt_cmd_reset_operation(ADBG_Case_t *c, TEEC_Session *s,
 						TEE_OperationHandle oph)
@@ -8601,6 +8604,290 @@ out:
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/*
+ * External mu (OP-TEE extension TEE_ATTR_MLDSA_EXTERNAL_MU): the digest
+ * parameter is the 64-byte mu of FIPS 204, signed and verified as such.
+ */
+static size_t mldsa_mu_params(TEE_Attribute *params)
+{
+	size_t n = 0;
+
+	xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_EXTERNAL_MU, 1, 0);
+	xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	return n;
+}
+
+/* NIST ACVP external mu vectors: deterministic signatures, a rejected one */
+static void xtest_tee_test_4022_mu_vectors(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static uint8_t sig[4627];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[2] = { };
+	uint8_t mu[64] = { };
+	size_t num_params = mldsa_mu_params(params);
+	size_t len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(mldsa_mu_vectors); n++) {
+		const struct xtest_mldsa_sig_vector *v = mldsa_mu_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%"PRIu32" external mu vector %zu",
+				     v->ps, n);
+		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, v->msg_len, ==,
+						  sizeof(mu)))
+			goto next;
+		memcpy(mu, v->msg, sizeof(mu));
+
+		if (!v->valid) {
+			if (ADBG_EXPECT_TEEC_SUCCESS(c,
+				mldsa_import(c, s, v->ps, NULL, 0, v->pk,
+					     v->pk_len, &key))) {
+				len = v->sig_len;
+				ADBG_EXPECT_TEEC_RESULT(c,
+					TEE_ERROR_SIGNATURE_INVALID,
+					mldsa_operate(c, s, TEE_MODE_VERIFY,
+						      v->ps, key, params,
+						      num_params, mu,
+						      sizeof(mu),
+						      (void *)v->sig, &len));
+				ta_crypt_cmd_free_transient_object(c, s, key);
+			}
+			goto next;
+		}
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk,
+				     v->pk_len, &key)))
+			goto next;
+		len = sizeof(sig);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+				      num_params, mu, sizeof(mu), sig, &len)) &&
+		    sha256_matches(c, s, sig, len, v->sig_sha256,
+				   v->sig_sha256_len)) {
+			ADBG_EXPECT_TEEC_SUCCESS(c,
+				mldsa_operate(c, s, TEE_MODE_VERIFY, v->ps,
+					      key, params, num_params, mu,
+					      sizeof(mu), sig, &len));
+			mu[0] ^= 1;
+			ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+				mldsa_operate(c, s, TEE_MODE_VERIFY, v->ps,
+					      key, params, num_params, mu,
+					      sizeof(mu), sig, &len));
+		}
+		ta_crypt_cmd_free_transient_object(c, s, key);
+next:
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+#ifdef OPENSSL_FOUND
+/* mu = SHAKE256(SHAKE256(pk, 64) || 0 || |ctx| || ctx || M, 64) */
+static bool host_mldsa_mu(const uint8_t *pk, size_t pk_len,
+			  const uint8_t *ctx, size_t ctx_len,
+			  const uint8_t *msg, size_t msg_len, uint8_t mu[64])
+{
+	EVP_MD_CTX *md = EVP_MD_CTX_new();
+	uint8_t prefix[2] = { 0, ctx_len };
+	uint8_t tr[64] = { };
+	bool ok = false;
+
+	ok = md && EVP_DigestInit_ex(md, EVP_shake256(), NULL) &&
+	     EVP_DigestUpdate(md, pk, pk_len) &&
+	     EVP_DigestFinalXOF(md, tr, sizeof(tr)) &&
+	     EVP_DigestInit_ex(md, EVP_shake256(), NULL) &&
+	     EVP_DigestUpdate(md, tr, sizeof(tr)) &&
+	     EVP_DigestUpdate(md, prefix, sizeof(prefix)) &&
+	     EVP_DigestUpdate(md, ctx, ctx_len) &&
+	     EVP_DigestUpdate(md, msg, msg_len) &&
+	     EVP_DigestFinalXOF(md, mu, 64);
+	EVP_MD_CTX_free(md);
+	return ok;
+}
+
+/*
+ * The external mu computed here from the public key, a context and a
+ * message gives the signature of pure ML-DSA on that message, and either
+ * form verifies the other's signature.
+ */
+static void xtest_tee_test_4022_mu_consistency(ADBG_Case_t *c,
+					       TEEC_Session *s)
+{
+	static const uint32_t ps_list[] = { 44, 65, 87 };
+	static const uint8_t ctx[] = "xtest ML-DSA context";
+	static const uint8_t msg[] = "xtest ML-DSA external mu";
+	static uint8_t pk[2592];
+	static uint8_t sig1[4627];
+	static uint8_t sig2[4627];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute pure[2] = { };
+	TEE_Attribute ext[2] = { };
+	size_t num_pure = 0;
+	size_t num_ext = mldsa_mu_params(ext);
+	uint8_t mu[64] = { };
+	size_t pk_len = 0;
+	size_t len1 = 0;
+	size_t len2 = 0;
+	size_t n = 0;
+
+	xtest_add_attr(&num_pure, pure, TEE_ATTR_MLDSA_CTX, ctx, sizeof(ctx));
+	xtest_add_attr_value(&num_pure, pure, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+
+	for (n = 0; n < ARRAY_SIZE(ps_list); n++) {
+		Do_ADBG_BeginSubCase(c, "ML-DSA-%u external mu = pure ML-DSA",
+				     ps_list[n]);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_MLDSA_KEYPAIR, ps_list[n], &key)))
+			goto next;
+		pk_len = sizeof(pk);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, ps_list[n], NULL,
+						  0)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_MLDSA_PUBLIC_VALUE, pk, &pk_len)) ||
+		    !ADBG_EXPECT_TRUE(c, host_mldsa_mu(pk, pk_len, ctx,
+						       sizeof(ctx), msg,
+						       sizeof(msg), mu)))
+			goto next;
+
+		len1 = sizeof(sig1);
+		len2 = sizeof(sig2);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_SIGN, ps_list[n], key,
+				      pure, num_pure, msg, sizeof(msg), sig1,
+				      &len1)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_SIGN, ps_list[n], key,
+				      ext, num_ext, mu, sizeof(mu), sig2,
+				      &len2)) ||
+		    !ADBG_EXPECT_BUFFER(c, sig1, len1, sig2, len2))
+			goto next;
+
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      ext, num_ext, mu, sizeof(mu), sig1,
+				      &len1));
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_operate(c, s, TEE_MODE_VERIFY, ps_list[n], key,
+				      pure, num_pure, msg, sizeof(msg), sig2,
+				      &len2));
+next:
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+#endif /* OPENSSL_FOUND */
+
+/*
+ * Parameters the core must refuse with external mu. A refused parameter
+ * panics the TA: invoke directly (the helpers expect errors from the TA)
+ * and open a new session.
+ */
+static void xtest_tee_test_4022_mu_refused(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t ctx[] = "context";
+	const struct xtest_mldsa_sig_vector *v = mldsa_mu_vectors;
+	static uint8_t sig[4627];
+	static const struct {
+		const char *name;
+		uint32_t a;
+		uint32_t b;
+		size_t mu_len;
+		bool with_ctx;
+		bool with_prehash;
+		bool twice;
+	} cases[] = {
+		{ "mu of 63 bytes", 1, 0, 63, false, false, false },
+		{ "with a context", 1, 0, 64, true, false, false },
+		{ "with a pre-hash", 1, 0, 64, false, true, false },
+		{ "a = 0", 0, 0, 64, false, false, false },
+		{ "b = 1", 1, 1, 64, false, false, false },
+		{ "given twice", 1, 0, 64, false, false, true },
+	};
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEE_OperationHandle oph = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[3] = { };
+	uint32_t ret_orig = 0;
+	size_t num_params = 0;
+	uint8_t *buf = NULL;
+	size_t blen = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		Do_ADBG_BeginSubCase(c, "ML-DSA external mu refused: %s",
+				     cases[n].name);
+		num_params = 0;
+		xtest_add_attr_value(&num_params, params,
+				     TEE_ATTR_MLDSA_EXTERNAL_MU, cases[n].a,
+				     cases[n].b);
+		if (cases[n].twice)
+			xtest_add_attr_value(&num_params, params,
+					     TEE_ATTR_MLDSA_EXTERNAL_MU, 1, 0);
+		if (cases[n].with_ctx)
+			xtest_add_attr(&num_params, params, TEE_ATTR_MLDSA_CTX,
+				       ctx, sizeof(ctx));
+		if (cases[n].with_prehash)
+			xtest_add_attr_value(&num_params, params,
+					     TEE_ATTR_MLDSA_PREHASH,
+					     TEE_ALG_SHA256, 0);
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			mldsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk,
+				     v->pk_len, &key)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &oph,
+							TEE_ALG_MLDSA,
+							TEE_MODE_SIGN, v->ps)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, oph, key)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			pack_attrs(params, num_params, &buf, &blen)))
+			goto next;
+
+		memset(&op, 0, sizeof(op));
+		op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+		op.params[1].tmpref.buffer = buf;
+		op.params[1].tmpref.size = blen;
+		op.params[2].tmpref.buffer = (void *)v->msg;
+		op.params[2].tmpref.size = cases[n].mu_len;
+		op.params[3].tmpref.buffer = sig;
+		op.params[3].tmpref.size = sizeof(sig);
+		op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+						 TEEC_MEMREF_TEMP_INPUT,
+						 TEEC_MEMREF_TEMP_INPUT,
+						 TEEC_MEMREF_TEMP_OUTPUT);
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+			TEEC_InvokeCommand(s,
+					   TA_CRYPT_CMD_ASYMMETRIC_SIGN_DIGEST,
+					   &op, &ret_orig));
+		ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE, ret_orig);
+		free(buf);
+		buf = NULL;
+		/* The TA is gone and with it the key and the operation */
+		key = TEE_HANDLE_NULL;
+		oph = TEE_HANDLE_NULL;
+		TEEC_CloseSession(s);
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
+						&ret_orig));
+next:
+		if (oph != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_operation(c, s, oph);
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		oph = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
 static void xtest_tee_test_4022(ADBG_Case_t *c)
 {
 	TEEC_Session session = { };
@@ -8619,6 +8906,11 @@ static void xtest_tee_test_4022(ADBG_Case_t *c)
 
 	xtest_tee_test_4022_vectors(c, &session);
 	xtest_tee_test_4022_generated(c, &session);
+	xtest_tee_test_4022_mu_vectors(c, &session);
+#ifdef OPENSSL_FOUND
+	xtest_tee_test_4022_mu_consistency(c, &session);
+#endif
+	xtest_tee_test_4022_mu_refused(c, &session);
 	xtest_tee_test_4022_protection(c, &session);
 out:
 	TEEC_CloseSession(&session);
