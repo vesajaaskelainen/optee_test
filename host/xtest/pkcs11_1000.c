@@ -12397,3 +12397,206 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1038, xtest_pkcs11_test_1038,
 		 "PKCS11: ChaCha20, Poly1305 and ChaCha20-Poly1305");
+
+/*
+ * PKCS#11 v3.2 C_VerifySignature*(): the signature given at
+ * initialization, for an asymmetric (ECDSA), a symmetric (HMAC) and a
+ * single-part only (EdDSA) mechanism.
+ */
+static CK_BBOOL cktest_vs_true = CK_TRUE;
+static CK_OBJECT_CLASS cktest_vs_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_vs_generic = CKK_GENERIC_SECRET;
+static const uint8_t cktest_vs_data[] = "Data whose signature is given first";
+
+struct cktest_vs_keys {
+	CK_MECHANISM_TYPE mechanism;
+	CK_OBJECT_HANDLE sign_key;
+	CK_OBJECT_HANDLE verify_key;
+	bool multipart;
+	const char *name;
+};
+
+static CK_RV cktest_vs_gen_keypair(CK_SESSION_HANDLE session,
+				   CK_MECHANISM_TYPE gen, uint8_t *params,
+				   size_t params_len, CK_OBJECT_HANDLE *pub,
+				   CK_OBJECT_HANDLE *priv)
+{
+	CK_MECHANISM mechanism = { gen, NULL, 0 };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_EC_PARAMS, params, params_len },
+		{ CKA_VERIFY, &cktest_vs_true, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_SIGN, &cktest_vs_true, sizeof(CK_BBOOL) },
+	};
+
+	return C_GenerateKeyPair(session, &mechanism, pub_tmpl,
+				 ARRAY_SIZE(pub_tmpl), priv_tmpl,
+				 ARRAY_SIZE(priv_tmpl), pub, priv);
+}
+
+static void cktest_vs_run(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			  struct cktest_vs_keys *k)
+{
+	CK_MECHANISM mechanism = { k->mechanism, NULL, 0 };
+	uint8_t sig[512] = { };
+	CK_ULONG sig_len = sizeof(sig);
+	size_t half = sizeof(cktest_vs_data) / 2;
+
+	Do_ADBG_BeginSubCase(c, "%s", k->name);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mechanism,
+					     k->sign_key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Sign(session, (void *)cktest_vs_data,
+					 sizeof(cktest_vs_data), sig,
+					 &sig_len)))
+		goto out;
+
+	/* Single part */
+	if (ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &mechanism,
+						       k->verify_key, sig,
+						       sig_len)))
+		ADBG_EXPECT_CK_OK(c, C_VerifySignature(session,
+						       (void *)cktest_vs_data,
+						       sizeof(cktest_vs_data)));
+
+	/* The operation ended with C_VerifySignature() */
+	ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+			      C_VerifySignature(session,
+						(void *)cktest_vs_data,
+						sizeof(cktest_vs_data)));
+
+	/* Multiple parts */
+	if (k->multipart &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &mechanism,
+						       k->verify_key, sig,
+						       sig_len)) &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifySignatureUpdate(session,
+						(void *)cktest_vs_data,
+						half)) &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifySignatureUpdate(session,
+						(void *)(cktest_vs_data + half),
+						sizeof(cktest_vs_data) - half)))
+		ADBG_EXPECT_CK_OK(c, C_VerifySignatureFinal(session));
+
+	/* A modified signature */
+	sig[sig_len - 1] ^= 1;
+	if (ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &mechanism,
+						       k->verify_key, sig,
+						       sig_len)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				      C_VerifySignature(session,
+						(void *)cktest_vs_data,
+						sizeof(cktest_vs_data)));
+	sig[sig_len - 1] ^= 1;
+
+	/* No mixing with C_Verify*(): neither finds an operation of its own */
+	if (ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &mechanism,
+						       k->verify_key, sig,
+						       sig_len))) {
+		ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+				      C_Verify(session, (void *)cktest_vs_data,
+					       sizeof(cktest_vs_data), sig,
+					       sig_len));
+		/* Still active: verify, which ends it */
+		ADBG_EXPECT_CK_OK(c, C_VerifySignature(session,
+						(void *)cktest_vs_data,
+						sizeof(cktest_vs_data)));
+	}
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mechanism,
+					      k->verify_key))) {
+		ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+				      C_VerifySignature(session,
+						(void *)cktest_vs_data,
+						sizeof(cktest_vs_data)));
+		ADBG_EXPECT_CK_OK(c, C_Verify(session, (void *)cktest_vs_data,
+					      sizeof(cktest_vs_data), sig,
+					      sig_len));
+	}
+
+	/* A NULL mechanism terminates the operation */
+	if (ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, &mechanism,
+						       k->verify_key, sig,
+						       sig_len)) &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, NULL,
+						       CK_INVALID_HANDLE,
+						       NULL, 0)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+				      C_VerifySignatureFinal(session));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1039(ADBG_Case_t *c)
+{
+	static uint8_t hmac_key[32] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	CK_ATTRIBUTE hmac_tmpl[] = {
+		{ CKA_CLASS, &cktest_vs_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_vs_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE, hmac_key, sizeof(hmac_key) },
+		{ CKA_SIGN, &cktest_vs_true, sizeof(CK_BBOOL) },
+		{ CKA_VERIFY, &cktest_vs_true, sizeof(CK_BBOOL) },
+	};
+	struct cktest_vs_keys keys[] = {
+		{ .mechanism = CKM_ECDSA_SHA256, .multipart = true,
+		  .name = "ECDSA P-256 with SHA-256" },
+		{ .mechanism = CKM_SHA256_HMAC, .multipart = true,
+		  .name = "HMAC SHA-256" },
+		{ .mechanism = CKM_EDDSA, .multipart = false,
+		  .name = "Ed25519 (single part)" },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE hmac = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "No active operation");
+	ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+			      C_VerifySignature(session,
+						(void *)cktest_vs_data,
+						sizeof(cktest_vs_data)));
+	ADBG_EXPECT_CK_RESULT(c, CKR_OPERATION_NOT_INITIALIZED,
+			      C_VerifySignatureFinal(session));
+	/* Terminating nothing is not an error */
+	ADBG_EXPECT_CK_OK(c, C_VerifySignatureInit(session, NULL,
+						   CK_INVALID_HANDLE, NULL,
+						   0));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_vs_gen_keypair(session,
+						CKM_EC_KEY_PAIR_GEN,
+						ecdsa_nist_p256,
+						sizeof(ecdsa_nist_p256),
+						&keys[0].verify_key,
+						&keys[0].sign_key)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, hmac_tmpl,
+						 ARRAY_SIZE(hmac_tmpl), &hmac)) ||
+	    !ADBG_EXPECT_CK_OK(c, cktest_vs_gen_keypair(session,
+						CKM_EC_EDWARDS_KEY_PAIR_GEN,
+						ed25519_params,
+						sizeof(ed25519_params),
+						&keys[2].verify_key,
+						&keys[2].sign_key)))
+		goto out_close_session;
+	keys[1].sign_key = hmac;
+	keys[1].verify_key = hmac;
+
+	for (n = 0; n < ARRAY_SIZE(keys); n++)
+		cktest_vs_run(c, session, keys + n);
+
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1039, xtest_pkcs11_test_1039,
+		 "PKCS11: C_VerifySignature*() (PKCS#11 v3.2)");
+
