@@ -1956,6 +1956,34 @@ static const struct mac_test cktest_mac_cases[] = {
 			mac_data_sha512_in1, mac_data_sha512_out1, false),
 };
 
+/*
+ * The token offers the MD5 mechanisms only with the legacy algorithms
+ * (CFG_PKCS11_TA_LEGACY_CRYPTO): skip their cases when it does not.
+ */
+static bool cktest_skip_md5(CK_SESSION_HANDLE session, CK_MECHANISM_TYPE type)
+{
+	CK_SESSION_INFO session_info = { };
+	CK_MECHANISM_INFO info = { };
+
+	switch (type) {
+	case CKM_MD5:
+	case CKM_MD5_HMAC:
+	case CKM_MD5_HMAC_GENERAL:
+	case CKM_MD5_RSA_PKCS:
+		break;
+	default:
+		return false;
+	}
+
+	if (C_GetSessionInfo(session, &session_info) != CKR_OK ||
+	    C_GetMechanismInfo(session_info.slotID, type, &info) !=
+	    CKR_MECHANISM_INVALID)
+		return false;
+
+	Do_ADBG_Log("%s not offered by the token: skip", ckm2str(type));
+	return true;
+}
+
 static bool ckm_is_hmac_general(struct mac_test const *test)
 {
 	switch (test->mechanism->mechanism) {
@@ -2003,6 +2031,9 @@ static void xtest_pkcs11_test_1008(ADBG_Case_t *c)
 	for (n = 0; n < ARRAY_SIZE(cktest_mac_cases); n++) {
 
 		test = &cktest_mac_cases[n];
+		if (cktest_skip_md5(session, test->mechanism->mechanism))
+			continue;
+
 		Do_ADBG_BeginSubCase(c, "Sign case %zu algo (%s)", n,
 				     ckm2str(test->mechanism->mechanism));
 
@@ -2178,6 +2209,9 @@ static void xtest_pkcs11_test_1009(ADBG_Case_t *c)
 	for (n = 0; n < ARRAY_SIZE(cktest_mac_cases); n++) {
 
 		test = &cktest_mac_cases[n];
+		if (cktest_skip_md5(session, test->mechanism->mechanism))
+			continue;
+
 		Do_ADBG_BeginSubCase(c, "Verify case %zu algo (%s)", n,
 				     ckm2str(test->mechanism->mechanism));
 
@@ -2402,7 +2436,7 @@ static CK_ATTRIBUTE cktest_generate_gensecret_object_valid1[] = {
 
 /* Valid template to generate a generic secret with only VALUE_LEN */
 static CK_ATTRIBUTE cktest_generate_gensecret_object_valid2[] = {
-	{ CKA_VALUE_LEN, &(CK_ULONG){16}, sizeof(CK_ULONG) },
+	{ CKA_VALUE_LEN, &(CK_ULONG){32}, sizeof(CK_ULONG) },
 	{ CKA_SIGN, &(CK_BBOOL){CK_TRUE}, sizeof(CK_BBOOL) },
 };
 
@@ -2424,10 +2458,10 @@ static void xtest_pkcs11_test_1010(ADBG_Case_t *c)
 	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
 	CK_FLAGS session_flags = CKF_SERIAL_SESSION | CKF_RW_SESSION;
 	CK_OBJECT_HANDLE key_handle = CK_INVALID_HANDLE;
-	struct mac_test test_sign = CKTEST_MAC_TEST(cktest_hmac_md5_key,
-						    &cktest_hmac_md5_mechanism,
-						    4, mac_data_md5_in1,
-						    mac_data_md5_out1, false);
+	struct mac_test test_sign = CKTEST_MAC_TEST(cktest_hmac_sha256_key1,
+						    &cktest_hmac_sha256_mechanism,
+						    1, mac_data_sha256_in1,
+						    mac_data_sha256_out1, false);
 	uint8_t out[512] = { 0 };
 	CK_ULONG out_len = 512;
 
@@ -4950,10 +4984,6 @@ static struct {
 	const uint8_t *digest;
 	CK_ULONG digest_size;
 } digest_test_patterns[] = {
-	DIGEST_TEST("CKM_MD5/empty", CKM_MD5, digest_test_pattern_empty,
-		    digest_test_pattern_empty_md5),
-	DIGEST_TEST("CKM_MD5/test pattern", CKM_MD5, digest_test_pattern,
-		    digest_test_pattern_md5),
 	DIGEST_TEST("CKM_SHA_1/empty", CKM_SHA_1, digest_test_pattern_empty,
 		    digest_test_pattern_empty_sha1),
 	DIGEST_TEST("CKM_SHA_1/test pattern", CKM_SHA_1, digest_test_pattern,
@@ -4974,6 +5004,11 @@ static struct {
 		    digest_test_pattern_empty_sha512),
 	DIGEST_TEST("CKM_SHA512/test pattern", CKM_SHA512, digest_test_pattern,
 		    digest_test_pattern_sha512),
+	/* Last: the token may not offer MD5, see cktest_skip_md5() */
+	DIGEST_TEST("CKM_MD5/empty", CKM_MD5, digest_test_pattern_empty,
+		    digest_test_pattern_empty_md5),
+	DIGEST_TEST("CKM_MD5/test pattern", CKM_MD5, digest_test_pattern,
+		    digest_test_pattern_md5),
 };
 
 static CK_ATTRIBUTE digest_generate_aes_object[] = {
@@ -5053,6 +5088,9 @@ static void xtest_pkcs11_test_1018(ADBG_Case_t *c)
 
 	/* Test out simple successful cases with init+update+final*/
 	for (i = 0; i < ARRAY_SIZE(digest_test_patterns); i++) {
+		if (cktest_skip_md5(session, digest_test_patterns[i].mecha))
+			continue;
+
 		Do_ADBG_BeginSubCase(c, "Simple digest tests - update - %s",
 				     digest_test_patterns[i].test_name);
 
@@ -5095,6 +5133,9 @@ static void xtest_pkcs11_test_1018(ADBG_Case_t *c)
 
 	/* Test out simple successful cases */
 	for (i = 0; i < ARRAY_SIZE(digest_test_patterns); i++) {
+		if (cktest_skip_md5(session, digest_test_patterns[i].mecha))
+			continue;
+
 		Do_ADBG_BeginSubCase(c, "Simple digest tests - oneshot - %s",
 				     digest_test_patterns[i].test_name);
 
@@ -6999,6 +7040,9 @@ static int test_rsa_pkcs_operations(ADBG_Case_t *c,
 non_prehashed_rsa_tests:
 
 	for (i = 0; i < ARRAY_SIZE(rsa_pkcs_sign_tests); i++) {
+		if (cktest_skip_md5(session, rsa_pkcs_sign_tests[i].mecha))
+			continue;
+
 		/*
 		 * Note: this order of end/begin here is just to get ADBG
 		 * SubCases in sync with error handling.
