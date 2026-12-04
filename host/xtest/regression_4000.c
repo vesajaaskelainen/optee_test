@@ -5387,6 +5387,33 @@ static bool test_x25519_key_pair(ADBG_Case_t *c, TEEC_Session *s,
 				      ARRAY_SIZE(attrs));
 }
 
+static bool test_x448_key_pair(ADBG_Case_t *c, TEEC_Session *s,
+			       TEE_ObjectHandle key, uint32_t key_size)
+{
+	const struct key_attrs attrs[] = {
+		KEY_ATTR(TEE_ATTR_X448_PRIVATE_VALUE, false),
+		KEY_ATTR(TEE_ATTR_X448_PUBLIC_VALUE, false),
+	};
+
+	return test_keygen_attributes(c, s, key, key_size,
+				      (struct key_attrs *)&attrs,
+				      ARRAY_SIZE(attrs));
+}
+
+/* An Ed448 key of 448 bits is a value of 57 bytes, RFC 8032 5.2.5 */
+static bool test_ed448_key_pair(ADBG_Case_t *c, TEEC_Session *s,
+				TEE_ObjectHandle key, uint32_t key_size)
+{
+	const struct key_attrs attrs[] = {
+		KEY_ATTR(TEE_ATTR_ED448_PRIVATE_VALUE, false),
+		KEY_ATTR(TEE_ATTR_ED448_PUBLIC_VALUE, false),
+	};
+
+	return test_keygen_attributes(c, s, key, key_size,
+				      (struct key_attrs *)&attrs,
+				      ARRAY_SIZE(attrs));
+}
+
 static bool test_ed25519_key_pair(ADBG_Case_t *c, TEEC_Session *s,
 				  TEE_ObjectHandle key, uint32_t key_size)
 {
@@ -5472,6 +5499,16 @@ static bool generate_and_test_key(ADBG_Case_t *c, TEEC_Session *s,
 	case TEE_TYPE_ED25519_KEYPAIR:
 		ret_val = ADBG_EXPECT_TRUE(c,
 				test_ed25519_key_pair(c, s, key, key_size));
+		break;
+
+	case TEE_TYPE_X448_KEYPAIR:
+		ret_val = ADBG_EXPECT_TRUE(c,
+				test_x448_key_pair(c, s, key, key_size));
+		break;
+
+	case TEE_TYPE_ED448_KEYPAIR:
+		ret_val = ADBG_EXPECT_TRUE(c,
+				test_ed448_key_pair(c, s, key, key_size));
 		break;
 
 	default:
@@ -5937,6 +5974,60 @@ out:
 }
 ADBG_CASE_DEFINE(regression, 4007_ed25519, xtest_tee_test_4007_ed25519,
 		"Test TEE Internal API Generate ed25519 key");
+
+static void xtest_tee_test_4007_x448(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(&session, &crypt_user_ta_uuid,
+						NULL, &ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_X448,
+					    TEE_ECC_CURVE_448)) {
+		Do_ADBG_Log("X448 not supported: skip subcase");
+		goto out;
+	}
+
+	Do_ADBG_BeginSubCase(c, "Generate X448 key");
+	ADBG_EXPECT_TRUE(c, generate_and_test_key(c, &session,
+						  TEE_TYPE_X448_KEYPAIR,
+						  0, 448, NULL, 0));
+	Do_ADBG_EndSubCase(c, "Generate X448 key");
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4007_x448, xtest_tee_test_4007_x448,
+		"Test TEE Internal API Generate X448 key");
+
+static void xtest_tee_test_4007_ed448(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(&session, &crypt_user_ta_uuid,
+						NULL, &ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_ED448,
+					    TEE_ECC_CURVE_448)) {
+		Do_ADBG_Log("Ed448 not supported: skip subcase");
+		goto out;
+	}
+
+	Do_ADBG_BeginSubCase(c, "Generate Ed448 key");
+	ADBG_EXPECT_TRUE(c, generate_and_test_key(c, &session,
+						  TEE_TYPE_ED448_KEYPAIR,
+						  0, 448, NULL, 0));
+	Do_ADBG_EndSubCase(c, "Generate Ed448 key");
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4007_ed448, xtest_tee_test_4007_ed448,
+		"Test TEE Internal API Generate Ed448 key");
 
 static void xtest_tee_test_4008(ADBG_Case_t *c)
 {
@@ -10826,3 +10917,360 @@ static void xtest_tee_test_4028(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4028, xtest_tee_test_4028,
 		 "Test TEE Internal API HMAC key sizes of GP v1.4");
+
+/* The sizes of curve448 values, RFC 7748 section 5 and RFC 8032 5.2 */
+#define X448_VALUE_SIZE		56
+#define ED448_KEY_SIZE		57
+#define ED448_SIG_SIZE		114
+
+static void ed448_add_params(const struct xtest_ed448_vect *v,
+			     TEE_Attribute *attrs, size_t *num_attrs)
+{
+	*num_attrs = 0;
+	if (v->prehash)
+		xtest_add_attr_value(num_attrs, attrs, TEE_ATTR_EDDSA_PREHASH,
+				     1, 0);
+	if (v->context_len)
+		xtest_add_attr(num_attrs, attrs, TEE_ATTR_EDDSA_CTX,
+			       v->context, v->context_len);
+}
+
+static bool ed448_sign_vect(ADBG_Case_t *c, TEEC_Session *s,
+			    const struct xtest_ed448_vect *v)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute key_attrs[2] = { };
+	size_t num_key_attrs = 0;
+	TEE_Attribute attrs[2] = { };
+	size_t num_attrs = 0;
+	uint8_t out[ED448_SIG_SIZE] = { };
+	size_t out_size = 0;
+	bool ret = false;
+
+	xtest_add_attr(&num_key_attrs, key_attrs, TEE_ATTR_ED448_PRIVATE_VALUE,
+		       v->private, v->private_len);
+	xtest_add_attr(&num_key_attrs, key_attrs, TEE_ATTR_ED448_PUBLIC_VALUE,
+		       v->public, v->public_len);
+	ed448_add_params(v, attrs, &num_attrs);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_ED448, TEE_MODE_SIGN, 448)))
+		return false;
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448, TEE_TYPE_ED448_KEYPAIR,
+					    key_attrs, num_key_attrs, &key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+
+	/* A signature does not fit in a buffer one byte short */
+	out_size = ED448_SIG_SIZE - 1;
+	if (!ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+			ta_crypt_cmd_asymmetric_sign(c, s, op, attrs, num_attrs,
+						     v->digest, v->digest_len,
+						     out, &out_size)))
+		goto out;
+
+	out_size = sizeof(out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_sign(c, s, op, attrs, num_attrs,
+						     v->digest, v->digest_len,
+						     out, &out_size)))
+		goto out;
+
+	/* Ed448 is deterministic */
+	ret = ADBG_EXPECT_BUFFER(c, v->sig, v->sig_len, out, out_size);
+out:
+	if (key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	return ret;
+}
+
+static bool ed448_verify_vect(ADBG_Case_t *c, TEEC_Session *s,
+			      const struct xtest_ed448_vect *v)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute key_attrs[1] = { };
+	size_t num_key_attrs = 0;
+	TEE_Attribute attrs[2] = { };
+	size_t num_attrs = 0;
+	uint8_t sig[ED448_SIG_SIZE] = { };
+	bool ret = false;
+
+	if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, v->sig_len, ==, sizeof(sig)))
+		return false;
+
+	xtest_add_attr(&num_key_attrs, key_attrs, TEE_ATTR_ED448_PUBLIC_VALUE,
+		       v->public, v->public_len);
+	ed448_add_params(v, attrs, &num_attrs);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_ED448, TEE_MODE_VERIFY, 448)))
+		return false;
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448,
+					    TEE_TYPE_ED448_PUBLIC_KEY,
+					    key_attrs, num_key_attrs, &key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, attrs,
+						       num_attrs, v->digest,
+						       v->digest_len, v->sig,
+						       v->sig_len)))
+		goto out;
+
+	/* A changed S does not verify */
+	memcpy(sig, v->sig, sizeof(sig));
+	sig[ED448_SIG_SIZE - 2] ^= 0x01;
+	if (!ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, attrs,
+						       num_attrs, v->digest,
+						       v->digest_len, sig,
+						       sizeof(sig))))
+		goto out;
+
+	/* Nor does a signature of a wrong size */
+	if (!ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, attrs,
+						       num_attrs, v->digest,
+						       v->digest_len, v->sig,
+						       v->sig_len - 1)))
+		goto out;
+
+	/* The context is part of what is signed */
+	if (v->context_len &&
+	    !ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, attrs,
+						       num_attrs - 1,
+						       v->digest,
+						       v->digest_len, v->sig,
+						       v->sig_len)))
+		goto out;
+
+	ret = true;
+out:
+	if (key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	return ret;
+}
+
+/* Sign with a generated key pair, verify with its public key */
+static bool ed448_generated_key(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t msg[] = { 'E', 'd', '4', '4', '8' };
+	static const uint8_t context[] = { 'x', 't', 'e', 's', 't' };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle pub_key = TEE_HANDLE_NULL;
+	TEE_Attribute key_attrs[1] = { };
+	size_t num_key_attrs = 0;
+	TEE_Attribute attrs[1] = { };
+	size_t num_attrs = 0;
+	uint8_t pub[ED448_KEY_SIZE] = { };
+	size_t pub_size = sizeof(pub);
+	uint8_t sig[ED448_SIG_SIZE] = { };
+	size_t sig_size = sizeof(sig);
+	bool ret = false;
+
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_EDDSA_CTX, context,
+		       sizeof(context));
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_ED448_KEYPAIR, 448, &key)))
+		return false;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key, 448, NULL, 0)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+				TEE_ATTR_ED448_PUBLIC_VALUE, pub, &pub_size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, pub_size, ==, sizeof(pub)))
+		goto out;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_ED448, TEE_MODE_SIGN, 448)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_sign(c, s, op, attrs, num_attrs,
+						     msg, sizeof(msg), sig,
+						     &sig_size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_size, ==, sizeof(sig)))
+		goto out;
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	op = TEE_HANDLE_NULL;
+
+	xtest_add_attr(&num_key_attrs, key_attrs, TEE_ATTR_ED448_PUBLIC_VALUE,
+		       pub, sizeof(pub));
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448,
+					    TEE_TYPE_ED448_PUBLIC_KEY,
+					    key_attrs, num_key_attrs,
+					    &pub_key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_ED448, TEE_MODE_VERIFY, 448)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, pub_key)))
+		goto out;
+	ret = ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, attrs,
+						       num_attrs, msg,
+						       sizeof(msg), sig,
+						       sig_size));
+out:
+	if (op != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_operation(c, s, op));
+	if (pub_key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, pub_key));
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_free_transient_object(c, s, key));
+	return ret;
+}
+
+static void xtest_tee_test_4029(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(&session, &crypt_user_ta_uuid,
+						NULL, &ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_ED448,
+					    TEE_ECC_CURVE_448)) {
+		Do_ADBG_Log("Ed448 not supported: skip subcase");
+		goto out;
+	}
+
+	for (n = 0; n < ARRAY_SIZE(xtest_ed448_vects); n++) {
+		const struct xtest_ed448_vect *v = xtest_ed448_vects + n;
+		bool ok = false;
+
+		Do_ADBG_BeginSubCase(c, "%s", v->name);
+		ok = ed448_sign_vect(c, &session, v) &&
+		     ed448_verify_vect(c, &session, v);
+		Do_ADBG_EndSubCase(c, "%s", v->name);
+		if (!ok)
+			goto out;
+	}
+
+	Do_ADBG_BeginSubCase(c, "Ed448 with a generated key");
+	ed448_generated_key(c, &session);
+	Do_ADBG_EndSubCase(c, "Ed448 with a generated key");
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4029, xtest_tee_test_4029,
+		 "Test TEE Internal API Ed448 sign/verify");
+
+static bool x448_derive_vect(ADBG_Case_t *c, TEEC_Session *s,
+			     const struct xtest_x448_vect *v)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle sv = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	size_t num_attrs = 0;
+	uint8_t out[X448_VALUE_SIZE] = { };
+	size_t out_size = sizeof(out);
+	bool ret = false;
+
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_X448_PRIVATE_VALUE,
+		       v->private, X448_VALUE_SIZE);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_X448_PUBLIC_VALUE,
+		       v->public, X448_VALUE_SIZE);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op,
+				TEE_ALG_X448, TEE_MODE_DERIVE, 448)))
+		return false;
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448, TEE_TYPE_X448_KEYPAIR,
+					    attrs, num_attrs, &key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_GENERIC_SECRET, X448_VALUE_SIZE * 8,
+				&sv)))
+		goto out;
+
+	num_attrs = 0;
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_X448_PUBLIC_VALUE, v->peer,
+		       X448_VALUE_SIZE);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_derive_key(c, s, op, sv, attrs,
+						num_attrs)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_buffer_attribute(c, s, sv,
+				TEE_ATTR_SECRET_VALUE, out, &out_size)))
+		goto out;
+
+	ret = ADBG_EXPECT_BUFFER(c, v->secret, X448_VALUE_SIZE, out,
+				 out_size);
+out:
+	if (sv != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, sv));
+	if (key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	return ret;
+}
+
+static void xtest_tee_test_4030(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(&session, &crypt_user_ta_uuid,
+						NULL, &ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_X448,
+					    TEE_ECC_CURVE_448)) {
+		Do_ADBG_Log("X448 not supported: skip subcase");
+		goto out;
+	}
+
+	for (n = 0; n < ARRAY_SIZE(xtest_x448_vects); n++) {
+		const struct xtest_x448_vect *v = xtest_x448_vects + n;
+		bool ok = false;
+
+		Do_ADBG_BeginSubCase(c, "%s", v->name);
+		ok = x448_derive_vect(c, &session, v);
+		Do_ADBG_EndSubCase(c, "%s", v->name);
+		if (!ok)
+			break;
+	}
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4030, xtest_tee_test_4030,
+		 "Test TEE Internal API X448 key derivation");
