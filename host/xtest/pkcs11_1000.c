@@ -13948,3 +13948,430 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1045, xtest_pkcs11_test_1045,
 		 "PKCS11: AES-CCM");
+
+/*
+ * PKCS #5 PBKDF2: RFC 6070 values for HMAC-SHA-1, the others computed with
+ * Python 3.14 hashlib.pbkdf2_hmac()
+ */
+static uint8_t pbkdf2_password[] = "password";
+static uint8_t pbkdf2_salt[] = "salt";
+static uint8_t pbkdf2_password_long[] = "passwordPASSWORDpassword";
+static uint8_t pbkdf2_salt_long[] = "saltSALTsaltSALTsaltSALTsaltSALTsalt";
+static uint8_t pbkdf2_password_nul[] = { 'p', 'a', 's', 's', 0, 'w', 'o', 'r',
+					 'd' };
+static uint8_t pbkdf2_salt_nul[] = { 's', 'a', 0, 'l', 't' };
+
+static const uint8_t pbkdf2_sha1_c1[] = {
+	0x0c, 0x60, 0xc8, 0x0f, 0x96, 0x1f, 0x0e, 0x71, 0xf3, 0xa9,
+	0xb5, 0x24, 0xaf, 0x60, 0x12, 0x06, 0x2f, 0xe0, 0x37, 0xa6,
+};
+
+static const uint8_t pbkdf2_sha1_c2[] = {
+	0xea, 0x6c, 0x01, 0x4d, 0xc7, 0x2d, 0x6f, 0x8c, 0xcd, 0x1e,
+	0xd9, 0x2a, 0xce, 0x1d, 0x41, 0xf0, 0xd8, 0xde, 0x89, 0x57,
+};
+
+static const uint8_t pbkdf2_sha1_c4096[] = {
+	0x4b, 0x00, 0x79, 0x01, 0xb7, 0x65, 0x48, 0x9a, 0xbe, 0xad,
+	0x49, 0xd9, 0x26, 0xf7, 0x21, 0xd0, 0x65, 0xa4, 0x29, 0xc1,
+};
+
+static const uint8_t pbkdf2_sha1_long[] = {
+	0x3d, 0x2e, 0xec, 0x4f, 0xe4, 0x1c, 0x84, 0x9b, 0x80, 0xc8,
+	0xd8, 0x36, 0x62, 0xc0, 0xe4, 0x4a, 0x8b, 0x29, 0x1a, 0x96,
+	0x4c, 0xf2, 0xf0, 0x70, 0x38,
+};
+
+static const uint8_t pbkdf2_sha1_nul[] = {
+	0x56, 0xfa, 0x6a, 0xa7, 0x55, 0x48, 0x09, 0x9d,
+	0xcc, 0x37, 0xd7, 0xf0, 0x34, 0x25, 0xe0, 0xc3,
+};
+
+static const uint8_t pbkdf2_sha224[] = {
+	0xd3, 0xbc, 0xf3, 0x20, 0xfd, 0x91, 0x89, 0x08, 0xea, 0xfc,
+	0xaa, 0x46, 0x0f, 0xaf, 0x40, 0xe2, 0x01, 0xf6, 0x50, 0x8d,
+	0x4e, 0x6f, 0x3d, 0x9c, 0x1c, 0x0a, 0xbd, 0x30,
+};
+
+static const uint8_t pbkdf2_sha256[] = {
+	0x63, 0x2c, 0x28, 0x12, 0xe4, 0x6d, 0x46, 0x04,
+	0x10, 0x2b, 0xa7, 0x61, 0x8e, 0x9d, 0x6d, 0x7d,
+	0x2f, 0x81, 0x28, 0xf6, 0x26, 0x6b, 0x4a, 0x03,
+	0x26, 0x4d, 0x2a, 0x04, 0x60, 0xb7, 0xdc, 0xb3,
+};
+
+static const uint8_t pbkdf2_sha384[] = {
+	0x3b, 0xd3, 0x7e, 0x22, 0x36, 0x94, 0x1d, 0x4a,
+	0x77, 0xb1, 0xb5, 0xb7, 0x14, 0xc6, 0xf9, 0x13,
+	0xfa, 0xbb, 0x6b, 0x08, 0x41, 0xa6, 0xd7, 0xd8,
+	0x65, 0x6b, 0x99, 0xd6, 0x11, 0xe9, 0x00, 0xfe,
+	0x06, 0xed, 0xb9, 0x3b, 0x5b, 0x80, 0x9e, 0xfa,
+	0xa9, 0x67, 0x8b, 0x63, 0x5c, 0xe5, 0x13, 0xe0,
+};
+
+static const uint8_t pbkdf2_sha512[] = {
+	0xaf, 0xe6, 0xc5, 0x53, 0x07, 0x85, 0xb6, 0xcc,
+	0x6b, 0x1c, 0x64, 0x53, 0x38, 0x47, 0x31, 0xbd,
+	0x5e, 0xe4, 0x32, 0xee, 0x54, 0x9f, 0xd4, 0x2f,
+	0xb6, 0x69, 0x57, 0x79, 0xad, 0x8a, 0x1c, 0x5b,
+	0xf5, 0x9d, 0xe6, 0x9c, 0x48, 0xf7, 0x74, 0xef,
+	0xc4, 0x00, 0x7d, 0x52, 0x98, 0xf9, 0x03, 0x3c,
+	0x02, 0x41, 0xd5, 0xab, 0x69, 0x30, 0x5e, 0x7b,
+	0x64, 0xec, 0xee, 0xb8, 0xd8, 0x34, 0xcf, 0xec,
+};
+
+static const uint8_t pbkdf2_sha256_no_password[] = {
+	0x94, 0xfb, 0x56, 0xaf, 0x3e, 0xa2, 0x2e, 0x5d,
+	0x3e, 0xd1, 0xb0, 0x54, 0x08, 0x5b, 0x13, 0x6c,
+	0xa3, 0x01, 0xb7, 0x5d, 0x8b, 0x40, 0x6c, 0x80,
+	0x2c, 0x48, 0x94, 0x79, 0xf2, 0x73, 0x87, 0xc6,
+};
+
+static const uint8_t pbkdf2_sha256_no_salt[] = {
+	0x26, 0x93, 0x96, 0x81, 0xd1, 0x99, 0x95, 0xa2,
+	0xce, 0xfb, 0x7b, 0x90, 0xd1, 0x3e, 0x13, 0x43,
+	0xf0, 0x9b, 0x30, 0xf0, 0xab, 0xbd, 0x07, 0x41,
+	0x6a, 0x23, 0xb9, 0xbc, 0x3c, 0x5b, 0x35, 0x36,
+};
+
+struct cktest_pbkdf2 {
+	const char *name;
+	CK_ULONG prf;
+	uint8_t *password;
+	size_t password_len;
+	uint8_t *salt;
+	size_t salt_len;
+	CK_ULONG iterations;
+	const uint8_t *dk;
+	size_t dk_len;
+};
+
+static CK_BBOOL cktest_pbkdf2_true = CK_TRUE;
+static CK_BBOOL cktest_pbkdf2_false = CK_FALSE;
+static CK_OBJECT_CLASS cktest_pbkdf2_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_pbkdf2_generic = CKK_GENERIC_SECRET;
+
+static void cktest_pbkdf2_params_init(CK_PKCS5_PBKD2_PARAMS2 *params,
+				      const struct cktest_pbkdf2 *v)
+{
+	params->saltSource = CKZ_SALT_SPECIFIED;
+	params->pSaltSourceData = v->salt;
+	params->ulSaltSourceDataLen = v->salt_len;
+	params->iterations = v->iterations;
+	params->prf = v->prf;
+	params->pPrfData = NULL;
+	params->ulPrfDataLen = 0;
+	params->pPassword = v->password;
+	params->ulPasswordLen = v->password_len;
+}
+
+static void cktest_pbkdf2_case(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       const struct cktest_pbkdf2 *v)
+{
+	CK_ULONG value_len = v->dk_len;
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_pbkdf2_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_pbkdf2_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+		{ CKA_SENSITIVE, &cktest_pbkdf2_false, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &cktest_pbkdf2_true, sizeof(CK_BBOOL) },
+	};
+	CK_PKCS5_PBKD2_PARAMS2 params = { };
+	CK_MECHANISM mech = { CKM_PKCS5_PBKD2, &params, sizeof(params) };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t value[64] = { };
+	CK_ATTRIBUTE get = { CKA_VALUE, value, sizeof(value) };
+
+	Do_ADBG_BeginSubCase(c, "%s", v->name);
+	cktest_pbkdf2_params_init(&params, v);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &mech, tmpl,
+						ARRAY_SIZE(tmpl), &key)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, key, &get, 1)))
+		ADBG_EXPECT_BUFFER(c, v->dk, v->dk_len, value,
+				   get.ulValueLen);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* An AES key and a ChaCha20 key, which takes no CKA_VALUE_LEN */
+static void cktest_pbkdf2_key_types(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				    const struct cktest_pbkdf2 *v)
+{
+	CK_KEY_TYPE aes = CKK_AES;
+	CK_KEY_TYPE chacha20 = CKK_CHACHA20;
+	CK_ULONG value_len = 32;
+	CK_ATTRIBUTE aes_tmpl[] = {
+		{ CKA_KEY_TYPE, &aes, sizeof(aes) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+		{ CKA_EXTRACTABLE, &cktest_pbkdf2_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_pbkdf2_false, sizeof(CK_BBOOL) },
+		{ CKA_ENCRYPT, &cktest_pbkdf2_true, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE chacha20_tmpl[] = {
+		{ CKA_KEY_TYPE, &chacha20, sizeof(chacha20) },
+		{ CKA_EXTRACTABLE, &cktest_pbkdf2_true, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &cktest_pbkdf2_false, sizeof(CK_BBOOL) },
+	};
+	CK_PKCS5_PBKD2_PARAMS2 params = { };
+	CK_MECHANISM mech = { CKM_PKCS5_PBKD2, &params, sizeof(params) };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM_TYPE gen_mech = CKM_VENDOR_DEFINED;
+	CK_BBOOL local = CK_FALSE;
+	uint8_t value[64] = { };
+	CK_ATTRIBUTE get[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+		{ CKA_KEY_GEN_MECHANISM, &gen_mech, sizeof(gen_mech) },
+		{ CKA_LOCAL, &local, sizeof(local) },
+	};
+
+	Do_ADBG_BeginSubCase(c, "AES and ChaCha20 keys");
+	cktest_pbkdf2_params_init(&params, v);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &mech, aes_tmpl,
+						ARRAY_SIZE(aes_tmpl), &key)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, key, get,
+						     ARRAY_SIZE(get)))) {
+		ADBG_EXPECT_BUFFER(c, v->dk, v->dk_len, value,
+				   get[0].ulValueLen);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, gen_mech, ==, CKM_PKCS5_PBKD2);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, local, ==, CK_TRUE);
+	}
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+
+	get[0].ulValueLen = sizeof(value);
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &mech, chacha20_tmpl,
+						ARRAY_SIZE(chacha20_tmpl),
+						&key)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, key, get, 1)))
+		ADBG_EXPECT_BUFFER(c, v->dk, v->dk_len, value,
+				   get[0].ulValueLen);
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cktest_pbkdf2_errors(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				 const struct cktest_pbkdf2 *v)
+{
+	CK_KEY_TYPE aes = CKK_AES;
+	CK_OBJECT_CLASS data = CKO_DATA;
+	CK_ULONG value_len = 20;
+	CK_ATTRIBUTE aes_tmpl[] = {
+		{ CKA_KEY_TYPE, &aes, sizeof(aes) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_ATTRIBUTE no_len_tmpl[] = {
+		{ CKA_KEY_TYPE, &cktest_pbkdf2_generic, sizeof(CK_KEY_TYPE) },
+	};
+	CK_ATTRIBUTE no_type_tmpl[] = {
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_ATTRIBUTE data_tmpl[] = {
+		{ CKA_CLASS, &data, sizeof(data) },
+		{ CKA_KEY_TYPE, &cktest_pbkdf2_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_KEY_TYPE, &cktest_pbkdf2_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_PKCS5_PBKD2_PARAMS2 params = { };
+	CK_MECHANISM mech = { CKM_PKCS5_PBKD2, &params, sizeof(params) };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t prf_data[] = { 0x06, 0x00 };
+
+	Do_ADBG_BeginSubCase(c, "Bad templates and parameters");
+	cktest_pbkdf2_params_init(&params, v);
+
+	/* A 20-byte AES key */
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_SIZE_RANGE,
+			      C_GenerateKey(session, &mech, aes_tmpl,
+					    ARRAY_SIZE(aes_tmpl), &key));
+	/* No length for a generic secret, no key type, not a key */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKey(session, &mech, no_len_tmpl,
+					    ARRAY_SIZE(no_len_tmpl), &key));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKey(session, &mech, no_type_tmpl,
+					    ARRAY_SIZE(no_type_tmpl), &key));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      C_GenerateKey(session, &mech, data_tmpl,
+					    ARRAY_SIZE(data_tmpl), &key));
+
+	/* No iteration */
+	params.iterations = 0;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_GenerateKey(session, &mech, tmpl,
+					    ARRAY_SIZE(tmpl), &key));
+	params.iterations = v->iterations;
+
+	/* PRFs not offered, data for a PRF that takes none */
+	params.prf = CKP_PKCS5_PBKD2_HMAC_SHA512_224;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_GenerateKey(session, &mech, tmpl,
+					    ARRAY_SIZE(tmpl), &key));
+	params.prf = CKP_PKCS5_PBKD2_HMAC_GOSTR3411;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_GenerateKey(session, &mech, tmpl,
+					    ARRAY_SIZE(tmpl), &key));
+	params.prf = v->prf;
+	params.pPrfData = prf_data;
+	params.ulPrfDataLen = sizeof(prf_data);
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_GenerateKey(session, &mech, tmpl,
+					    ARRAY_SIZE(tmpl), &key));
+	params.pPrfData = NULL;
+	params.ulPrfDataLen = 0;
+
+	/* CKZ_SALT_SPECIFIED is the only salt source */
+	params.saltSource = CKZ_SALT_SPECIFIED + 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_GenerateKey(session, &mech, tmpl,
+					    ARRAY_SIZE(tmpl), &key));
+	params.saltSource = CKZ_SALT_SPECIFIED;
+
+	/* Sanity: the restored parameters work */
+	if (ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &mech, tmpl,
+					       ARRAY_SIZE(tmpl), &key)))
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1046(ADBG_Case_t *c)
+{
+	static const struct cktest_pbkdf2 v[] = {
+		{
+			.name = "HMAC-SHA-1, 1 iteration (RFC 6070)",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA1,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1,
+			.dk = pbkdf2_sha1_c1, .dk_len = sizeof(pbkdf2_sha1_c1),
+		},
+		{
+			.name = "HMAC-SHA-1, 2 iterations (RFC 6070)",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA1,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 2,
+			.dk = pbkdf2_sha1_c2, .dk_len = sizeof(pbkdf2_sha1_c2),
+		},
+		{
+			.name = "HMAC-SHA-1, 4096 iterations (RFC 6070)",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA1,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 4096,
+			.dk = pbkdf2_sha1_c4096,
+			.dk_len = sizeof(pbkdf2_sha1_c4096),
+		},
+		{
+			.name = "HMAC-SHA-1, 25-byte key (RFC 6070)",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA1,
+			.password = pbkdf2_password_long,
+			.password_len = sizeof(pbkdf2_password_long) - 1,
+			.salt = pbkdf2_salt_long,
+			.salt_len = sizeof(pbkdf2_salt_long) - 1,
+			.iterations = 4096,
+			.dk = pbkdf2_sha1_long,
+			.dk_len = sizeof(pbkdf2_sha1_long),
+		},
+		{
+			.name = "HMAC-SHA-1, NUL in password and salt (RFC 6070)",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA1,
+			.password = pbkdf2_password_nul,
+			.password_len = sizeof(pbkdf2_password_nul),
+			.salt = pbkdf2_salt_nul,
+			.salt_len = sizeof(pbkdf2_salt_nul),
+			.iterations = 4096,
+			.dk = pbkdf2_sha1_nul, .dk_len = sizeof(pbkdf2_sha1_nul),
+		},
+		{
+			.name = "HMAC-SHA-224",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA224,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1000,
+			.dk = pbkdf2_sha224, .dk_len = sizeof(pbkdf2_sha224),
+		},
+		{
+			.name = "HMAC-SHA-256",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA256,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1000,
+			.dk = pbkdf2_sha256, .dk_len = sizeof(pbkdf2_sha256),
+		},
+		{
+			.name = "HMAC-SHA-384",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA384,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1000,
+			.dk = pbkdf2_sha384, .dk_len = sizeof(pbkdf2_sha384),
+		},
+		{
+			.name = "HMAC-SHA-512",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA512,
+			.password = pbkdf2_password, .password_len = 8,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1000,
+			.dk = pbkdf2_sha512, .dk_len = sizeof(pbkdf2_sha512),
+		},
+		{
+			.name = "HMAC-SHA-256, empty password",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA256,
+			.salt = pbkdf2_salt, .salt_len = 4,
+			.iterations = 1000,
+			.dk = pbkdf2_sha256_no_password,
+			.dk_len = sizeof(pbkdf2_sha256_no_password),
+		},
+		{
+			.name = "HMAC-SHA-256, empty salt",
+			.prf = CKP_PKCS5_PBKD2_HMAC_SHA256,
+			.password = pbkdf2_password, .password_len = 8,
+			.iterations = 1000,
+			.dk = pbkdf2_sha256_no_salt,
+			.dk_len = sizeof(pbkdf2_sha256_no_salt),
+		},
+	};
+	const struct cktest_pbkdf2 *sha256 = v + 6;
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_PKCS5_PBKD2,
+						    &info)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==, CKF_GENERATE);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(v); n++)
+		cktest_pbkdf2_case(c, session, v + n);
+
+	cktest_pbkdf2_key_types(c, session, sha256);
+	cktest_pbkdf2_errors(c, session, sha256);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1046, xtest_pkcs11_test_1046,
+		 "PKCS11: PKCS #5 PBKDF2 key generation");
