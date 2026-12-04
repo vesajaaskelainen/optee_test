@@ -16165,3 +16165,109 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1051, xtest_pkcs11_test_1051,
 		 "PKCS11: HKDF keys and SHA-3 pseudo-random functions");
+
+/*
+ * A derivation creates a secret key: a data object would hold the derived
+ * value with no CKA_SENSITIVE / CKA_EXTRACTABLE and readable by anyone,
+ * whatever the base key and its CKA_DERIVE_TEMPLATE allow.
+ */
+static void xtest_pkcs11_test_1052(ADBG_Case_t *c)
+{
+	CK_OBJECT_CLASS secret = CKO_SECRET_KEY;
+	CK_OBJECT_CLASS data = CKO_DATA;
+	CK_KEY_TYPE generic = CKK_GENERIC_SECRET;
+	CK_KEY_TYPE aes = CKK_AES;
+	uint8_t value[32] = { };
+	CK_ATTRIBUTE hkdf_base_tmpl[] = {
+		{ CKA_CLASS, &secret, sizeof(secret) },
+		{ CKA_KEY_TYPE, &generic, sizeof(generic) },
+		{ CKA_VALUE, value, sizeof(value) },
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE aes_base_tmpl[] = {
+		{ CKA_CLASS, &secret, sizeof(secret) },
+		{ CKA_KEY_TYPE, &aes, sizeof(aes) },
+		{ CKA_VALUE, value, 16 },
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE data_tmpl[] = {
+		{ CKA_CLASS, &data, sizeof(data) },
+	};
+	CK_HKDF_PARAMS hkdf_params = {
+		.bExtract = CK_TRUE,
+		.bExpand = CK_FALSE,
+		.prfHashMechanism = CKM_SHA256,
+		.ulSaltType = CKF_HKDF_SALT_NULL,
+	};
+	uint8_t aes_data[16] = { };
+	CK_KEY_DERIVATION_STRING_DATA aes_params = {
+		.pData = aes_data,
+		.ulLen = sizeof(aes_data),
+	};
+	CK_MECHANISM hkdf = { CKM_HKDF_DERIVE, &hkdf_params,
+			      sizeof(hkdf_params) };
+	CK_MECHANISM aes_ecb = { CKM_AES_ECB_ENCRYPT_DATA, &aes_params,
+				 sizeof(aes_params) };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE base = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE out = CK_INVALID_HANDLE;
+	uint8_t leaked[64] = { };
+	CK_ATTRIBUTE get = { CKA_VALUE, leaked, sizeof(leaked) };
+	CK_SLOT_ID slot = 0;
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "HKDF of a sensitive key into a data object");
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, hkdf_base_tmpl,
+						ARRAY_SIZE(hkdf_base_tmpl),
+						&base))) {
+		rv = C_DeriveKey(session, &hkdf, base, data_tmpl,
+				 ARRAY_SIZE(data_tmpl), &out);
+		if (rv == CKR_OK) {
+			if (C_GetAttributeValue(session, out, &get, 1) ==
+			    CKR_OK)
+				Do_ADBG_Log("data object holds %lu derived bytes",
+					    get.ulValueLen);
+			C_DestroyObject(session, out);
+		}
+		ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT, rv);
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, base));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "AES-ECB-ENCRYPT-DATA into a data object");
+	get.ulValueLen = sizeof(leaked);
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, aes_base_tmpl,
+						ARRAY_SIZE(aes_base_tmpl),
+						&base))) {
+		rv = C_DeriveKey(session, &aes_ecb, base, data_tmpl,
+				 ARRAY_SIZE(data_tmpl), &out);
+		if (rv == CKR_OK) {
+			if (C_GetAttributeValue(session, out, &get, 1) ==
+			    CKR_OK)
+				Do_ADBG_Log("data object holds %lu derived bytes",
+					    get.ulValueLen);
+			C_DestroyObject(session, out);
+		}
+		ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT, rv);
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, base));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1052, xtest_pkcs11_test_1052,
+		 "PKCS11: a derivation creates a secret key");
