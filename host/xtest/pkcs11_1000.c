@@ -14510,3 +14510,365 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1047, xtest_pkcs11_test_1047,
 		 "PKCS11: ECDH key derivation on P-256");
+
+/* X25519: RFC 7748 section 6.1 */
+static uint8_t x25519_name_params[] = {
+	0x13, 0x0a, 'c', 'u', 'r', 'v', 'e', '2', '5', '5', '1', '9',
+};
+
+static uint8_t x25519_oid_params[] = {
+	0x06, 0x03, 0x2b, 0x65, 0x6e,
+};
+
+static uint8_t x25519_ed25519_params[] = {
+	0x13, 0x0c, 'e', 'd', 'w', 'a', 'r', 'd', 's',
+	'2', '5', '5', '1', '9',
+};
+
+static uint8_t x25519_alice_priv[] = {
+	0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d,
+	0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45,
+	0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a,
+	0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a,
+};
+
+static uint8_t x25519_alice_pub[] = {
+	0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54,
+	0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a,
+	0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4,
+	0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
+};
+
+static uint8_t x25519_bob_priv[] = {
+	0x5d, 0xab, 0x08, 0x7e, 0x62, 0x4a, 0x8a, 0x4b,
+	0x79, 0xe1, 0x7f, 0x8b, 0x83, 0x80, 0x0e, 0xe6,
+	0x6f, 0x3b, 0xb1, 0x29, 0x26, 0x18, 0xb6, 0xfd,
+	0x1c, 0x2f, 0x8b, 0x27, 0xff, 0x88, 0xe0, 0xeb,
+};
+
+static uint8_t x25519_bob_pub[] = {
+	0xde, 0x9e, 0xdb, 0x7d, 0x7b, 0x7d, 0xc1, 0xb4,
+	0xd3, 0x5b, 0x61, 0xc2, 0xec, 0xe4, 0x35, 0x37,
+	0x3f, 0x83, 0x43, 0xc8, 0x5b, 0x78, 0x67, 0x4d,
+	0xad, 0xfc, 0x7e, 0x14, 0x6f, 0x88, 0x2b, 0x4f,
+};
+
+static const uint8_t x25519_secret[] = {
+	0x4a, 0x5d, 0x9d, 0x5b, 0xa4, 0xce, 0x2d, 0xe1,
+	0x72, 0x8e, 0x3b, 0xf4, 0x80, 0x35, 0x0f, 0x25,
+	0xe0, 0x7e, 0x21, 0xc9, 0x47, 0xd1, 0x9e, 0x33,
+	0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42,
+};
+
+static CK_KEY_TYPE cktest_x25519_type = CKK_EC_MONTGOMERY;
+
+/* Import a Montgomery private key, with no public value */
+static CK_RV cktest_x25519_import(CK_SESSION_HANDLE session, uint8_t *params,
+				  size_t params_len, uint8_t *value,
+				  size_t value_len, CK_OBJECT_HANDLE *key)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_ecdh_private, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_x25519_type, sizeof(CK_KEY_TYPE) },
+		{ CKA_EC_PARAMS, params, params_len },
+		{ CKA_VALUE, value, value_len },
+		{ CKA_DERIVE, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+	};
+
+	return C_CreateObject(session, tmpl, ARRAY_SIZE(tmpl), key);
+}
+
+static void cktest_x25519_rfc7748(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_CLASS, &pub_class, sizeof(pub_class) },
+		{ CKA_KEY_TYPE, &cktest_x25519_type, sizeof(CK_KEY_TYPE) },
+		{ CKA_EC_PARAMS, x25519_name_params,
+		  sizeof(x25519_name_params) },
+		{ CKA_EC_POINT, x25519_alice_pub, sizeof(x25519_alice_pub) },
+	};
+	CK_ECDH1_DERIVE_PARAMS params = { };
+	CK_OBJECT_HANDLE alice = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE bob = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	uint8_t point[33] = { };
+	CK_ATTRIBUTE get = { CKA_EC_POINT, point, sizeof(point) };
+
+	Do_ADBG_BeginSubCase(c, "RFC 7748 6.1, curve by name and by OID");
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				x25519_name_params, sizeof(x25519_name_params),
+				x25519_alice_priv, sizeof(x25519_alice_priv),
+				&alice)) ||
+	    !ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				x25519_oid_params, sizeof(x25519_oid_params),
+				x25519_bob_priv, sizeof(x25519_bob_priv),
+				&bob)))
+		goto out;
+
+	params.kdf = CKD_NULL;
+	params.pPublicData = x25519_bob_pub;
+	params.ulPublicDataLen = sizeof(x25519_bob_pub);
+	cktest_ecdh_derive(c, session, alice, &params, CKR_OK, x25519_secret);
+
+	params.pPublicData = x25519_alice_pub;
+	params.ulPublicDataLen = sizeof(x25519_alice_pub);
+	cktest_ecdh_derive(c, session, bob, &params, CKR_OK, x25519_secret);
+
+	/* A private key has no CKA_EC_POINT, a public key has it raw */
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_TYPE_INVALID,
+			      C_GetAttributeValue(session, alice, &get, 1));
+
+	get.ulValueLen = sizeof(point);
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, pub_tmpl,
+						ARRAY_SIZE(pub_tmpl), &pub))) {
+		if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, pub,
+							     &get, 1)))
+			ADBG_EXPECT_BUFFER(c, x25519_alice_pub,
+					   sizeof(x25519_alice_pub), point,
+					   get.ulValueLen);
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	}
+out:
+	if (bob != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, bob));
+	if (alice != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, alice));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* A generated key pair agrees with Alice of RFC 7748 */
+static void cktest_x25519_generate(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_MECHANISM gen = { CKM_EC_MONTGOMERY_KEY_PAIR_GEN, NULL, 0 };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_EC_PARAMS, x25519_name_params,
+		  sizeof(x25519_name_params) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_DERIVE, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+	};
+	CK_ECDH1_DERIVE_PARAMS params = { };
+	CK_MECHANISM mech = { CKM_ECDH1_DERIVE, &params, sizeof(params) };
+	CK_OBJECT_HANDLE alice = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE k1 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE k2 = CK_INVALID_HANDLE;
+	CK_KEY_TYPE type = CKK_VENDOR_DEFINED;
+	uint8_t ec_params[16] = { };
+	uint8_t point[32] = { };
+	uint8_t s1[32] = { };
+	uint8_t s2[32] = { };
+	CK_ATTRIBUTE get_pub[] = {
+		{ CKA_EC_POINT, point, sizeof(point) },
+		{ CKA_KEY_TYPE, &type, sizeof(type) },
+	};
+	CK_ATTRIBUTE get_params = { CKA_EC_PARAMS, ec_params,
+				    sizeof(ec_params) };
+	CK_ATTRIBUTE get_s1 = { CKA_VALUE, s1, sizeof(s1) };
+	CK_ATTRIBUTE get_s2 = { CKA_VALUE, s2, sizeof(s2) };
+
+	Do_ADBG_BeginSubCase(c, "Generated key pair");
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen, pub_tmpl,
+						    ARRAY_SIZE(pub_tmpl),
+						    priv_tmpl,
+						    ARRAY_SIZE(priv_tmpl),
+						    &pub, &priv)))
+		goto out;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, pub, get_pub,
+						      ARRAY_SIZE(get_pub))) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, get_pub[0].ulValueLen, ==, 32) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, type, ==, CKK_EC_MONTGOMERY))
+		goto out;
+
+	/* The private key takes the curve of the public key */
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, priv,
+						     &get_params, 1)))
+		ADBG_EXPECT_BUFFER(c, x25519_name_params,
+				   sizeof(x25519_name_params), ec_params,
+				   get_params.ulValueLen);
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				x25519_name_params, sizeof(x25519_name_params),
+				x25519_alice_priv, sizeof(x25519_alice_priv),
+				&alice)))
+		goto out;
+
+	params.kdf = CKD_NULL;
+	params.pPublicData = x25519_alice_pub;
+	params.ulPublicDataLen = sizeof(x25519_alice_pub);
+	if (!ADBG_EXPECT_CK_OK(c, C_DeriveKey(session, &mech, priv,
+					      cktest_ecdh_derived_tmpl,
+					      ARRAY_SIZE(cktest_ecdh_derived_tmpl),
+					      &k1)))
+		goto out;
+
+	params.pPublicData = point;
+	params.ulPublicDataLen = sizeof(point);
+	if (!ADBG_EXPECT_CK_OK(c, C_DeriveKey(session, &mech, alice,
+					      cktest_ecdh_derived_tmpl,
+					      ARRAY_SIZE(cktest_ecdh_derived_tmpl),
+					      &k2)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, k1, &get_s1,
+						     1)) &&
+	    ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, k2, &get_s2,
+						     1)))
+		ADBG_EXPECT_BUFFER(c, s1, get_s1.ulValueLen, s2,
+				   get_s2.ulValueLen);
+out:
+	if (k2 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, k2));
+	if (k1 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, k1));
+	if (alice != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, alice));
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void cktest_x25519_errors(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_MECHANISM gen = { CKM_EC_MONTGOMERY_KEY_PAIR_GEN, NULL, 0 };
+	CK_MECHANISM ed_gen = { CKM_EC_EDWARDS_KEY_PAIR_GEN, NULL, 0 };
+	CK_MECHANISM ecdsa = { CKM_ECDSA, NULL, 0 };
+	CK_ATTRIBUTE ed_tmpl[] = {
+		{ CKA_EC_PARAMS, x25519_ed25519_params,
+		  sizeof(x25519_ed25519_params) },
+	};
+	CK_ATTRIBUTE x_tmpl[] = {
+		{ CKA_EC_PARAMS, x25519_name_params,
+		  sizeof(x25519_name_params) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_DERIVE, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE sign_tmpl[] = {
+		{ CKA_CLASS, &cktest_ecdh_private, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_x25519_type, sizeof(CK_KEY_TYPE) },
+		{ CKA_EC_PARAMS, x25519_name_params,
+		  sizeof(x25519_name_params) },
+		{ CKA_VALUE, x25519_alice_priv, sizeof(x25519_alice_priv) },
+		{ CKA_SIGN, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+	};
+	CK_OBJECT_HANDLE signer = CK_INVALID_HANDLE;
+	uint8_t shared[] = { 0x01 };
+	uint8_t long_pub[33] = { };
+	CK_ECDH1_DERIVE_PARAMS params = { };
+	CK_OBJECT_HANDLE alice = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+
+	Do_ADBG_BeginSubCase(c, "Bad curves, sizes and parameters");
+
+	/* Each curve with its own mechanism only */
+	ADBG_EXPECT_CK_RESULT(c, CKR_CURVE_NOT_SUPPORTED,
+			      C_GenerateKeyPair(session, &gen, ed_tmpl,
+						ARRAY_SIZE(ed_tmpl), priv_tmpl,
+						ARRAY_SIZE(priv_tmpl), &pub,
+						&priv));
+	ADBG_EXPECT_CK_RESULT(c, CKR_CURVE_NOT_SUPPORTED,
+			      C_GenerateKeyPair(session, &ed_gen, x_tmpl,
+						ARRAY_SIZE(x_tmpl), priv_tmpl,
+						ARRAY_SIZE(priv_tmpl), &pub,
+						&priv));
+
+	/* A 31-byte private value */
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      cktest_x25519_import(session, x25519_name_params,
+						   sizeof(x25519_name_params),
+						   x25519_alice_priv, 31,
+						   &alice));
+	/* The curve of an Edwards key */
+	ADBG_EXPECT_CK_RESULT(c, CKR_CURVE_NOT_SUPPORTED,
+			      cktest_x25519_import(session,
+						   x25519_ed25519_params,
+						   sizeof(x25519_ed25519_params),
+						   x25519_alice_priv,
+						   sizeof(x25519_alice_priv),
+						   &alice));
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				x25519_name_params, sizeof(x25519_name_params),
+				x25519_alice_priv, sizeof(x25519_alice_priv),
+				&alice)))
+		goto out;
+
+	/* Not an ECDSA key, even with CKA_SIGN */
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, sign_tmpl,
+						ARRAY_SIZE(sign_tmpl),
+						&signer))) {
+		ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+				      C_SignInit(session, &ecdsa, signer));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, signer));
+	}
+
+	params.kdf = CKD_NULL;
+	params.pPublicData = long_pub;
+	params.ulPublicDataLen = sizeof(long_pub);
+	cktest_ecdh_derive(c, session, alice, &params,
+			   CKR_MECHANISM_PARAM_INVALID, NULL);
+
+	params.pPublicData = x25519_bob_pub;
+	params.ulPublicDataLen = sizeof(x25519_bob_pub);
+	params.pSharedData = shared;
+	params.ulSharedDataLen = sizeof(shared);
+	cktest_ecdh_derive(c, session, alice, &params,
+			   CKR_MECHANISM_PARAM_INVALID, NULL);
+
+	params.pSharedData = NULL;
+	params.ulSharedDataLen = 0;
+	params.kdf = CKD_SHA256_KDF;
+	cktest_ecdh_derive(c, session, alice, &params,
+			   CKR_MECHANISM_PARAM_INVALID, NULL);
+
+	/* Sanity: the restored parameters work */
+	params.kdf = CKD_NULL;
+	cktest_ecdh_derive(c, session, alice, &params, CKR_OK, x25519_secret);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, alice));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1048(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot,
+					CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+					&info))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==,
+					     CKF_GENERATE_KEY_PAIR);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 255);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 255);
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	cktest_x25519_rfc7748(c, session);
+	cktest_x25519_generate(c, session);
+	cktest_x25519_errors(c, session);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1048, xtest_pkcs11_test_1048,
+		 "PKCS11: X25519 key pairs and derivation");
