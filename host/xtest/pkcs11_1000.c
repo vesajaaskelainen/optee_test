@@ -16480,3 +16480,113 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1053, xtest_pkcs11_test_1053,
 		 "PKCS11: CKM_HKDF_DATA for TLS IVs and readable keys");
+
+/*
+ * A sensitive value reaches no one: not through a search template, nor
+ * through an unwrapped data object
+ */
+static void xtest_pkcs11_test_1054(ADBG_Case_t *c)
+{
+	CK_OBJECT_CLASS secret = CKO_SECRET_KEY;
+	CK_OBJECT_CLASS data = CKO_DATA;
+	CK_KEY_TYPE aes = CKK_AES;
+	uint8_t value[16] = {
+		0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+		0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+	};
+	uint8_t plain[16] = {
+		'n', 'o', 't', ' ', 'f', 'o', 'r', ' ',
+		'y', 'o', 'u', 'r', ' ', 'e', 'y', 'e',
+	};
+	CK_ATTRIBUTE key_tmpl[] = {
+		{ CKA_CLASS, &secret, sizeof(secret) },
+		{ CKA_KEY_TYPE, &aes, sizeof(aes) },
+		{ CKA_VALUE, value, sizeof(value) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_DECRYPT, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_UNWRAP, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	/* The same value, readable, to encrypt the data to unwrap */
+	CK_ATTRIBUTE enc_tmpl[] = {
+		{ CKA_CLASS, &secret, sizeof(secret) },
+		{ CKA_KEY_TYPE, &aes, sizeof(aes) },
+		{ CKA_VALUE, value, sizeof(value) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_ENCRYPT, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE find_tmpl[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	CK_ATTRIBUTE data_tmpl[] = {
+		{ CKA_CLASS, &data, sizeof(data) },
+	};
+	CK_MECHANISM ecb = { CKM_AES_ECB, NULL, 0 };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE enc = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE found[2] = { CK_INVALID_HANDLE, CK_INVALID_HANDLE };
+	CK_OBJECT_HANDLE out = CK_INVALID_HANDLE;
+	CK_ULONG count = 0;
+	uint8_t wrapped[16] = { };
+	CK_ULONG wrapped_len = sizeof(wrapped);
+	uint8_t leaked[32] = { };
+	CK_ATTRIBUTE get = { CKA_VALUE, leaked, sizeof(leaked) };
+	CK_SLOT_ID slot = 0;
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, key_tmpl,
+						 ARRAY_SIZE(key_tmpl), &key)))
+		goto out_close_session;
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, enc_tmpl,
+						 ARRAY_SIZE(enc_tmpl), &enc)))
+		goto out_destroy;
+
+	Do_ADBG_BeginSubCase(c, "Search with the value of a sensitive key");
+	/* Only the non-sensitive key, of the same value, matches */
+	if (ADBG_EXPECT_CK_OK(c, C_FindObjectsInit(session, find_tmpl,
+						   ARRAY_SIZE(find_tmpl)))) {
+		ADBG_EXPECT_CK_OK(c, C_FindObjects(session, found,
+						   ARRAY_SIZE(found), &count));
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, count, ==, 1);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, found[0], ==, enc);
+		ADBG_EXPECT_CK_OK(c, C_FindObjectsFinal(session));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Unwrap into a data object");
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &ecb, enc)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Encrypt(session, plain, sizeof(plain),
+					   wrapped, &wrapped_len))) {
+		rv = C_UnwrapKey(session, &ecb, key, wrapped, wrapped_len,
+				 data_tmpl, ARRAY_SIZE(data_tmpl), &out);
+		if (rv == CKR_OK) {
+			if (C_GetAttributeValue(session, out, &get, 1) ==
+			    CKR_OK)
+				Do_ADBG_Log("data object holds %lu decrypted bytes",
+					    get.ulValueLen);
+			C_DestroyObject(session, out);
+		}
+		ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT, rv);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, enc));
+out_destroy:
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1054, xtest_pkcs11_test_1054,
+		 "PKCS11: no sensitive value through search or unwrap");
