@@ -5265,8 +5265,12 @@ static bool test_keygen_attributes(ADBG_Case_t *c, TEEC_Session *s,
 				ADBG_EXPECT_COMPARE_UNSIGNED(c, out_size, <=,
 							     key_size / 8);
 
-			if (out_size > 0) {
-				/* Check that buffer isn't all zeroes */
+			/*
+			 * Check that buffer isn't all zeroes. A random value
+			 * shorter than 8 bytes, like the 1-byte HMAC keys of
+			 * GP v1.4, is all zeroes too often to check.
+			 */
+			if (out_size >= 8) {
 				for (n = 0; n < out_size; n++)
 					if (out[n] != 0)
 						break;
@@ -5424,6 +5428,10 @@ static bool generate_and_test_key(ADBG_Case_t *c, TEEC_Session *s,
 	case TEE_TYPE_HMAC_SHA256:
 	case TEE_TYPE_HMAC_SHA384:
 	case TEE_TYPE_HMAC_SHA512:
+	case TEE_TYPE_HMAC_SHA3_224:
+	case TEE_TYPE_HMAC_SHA3_256:
+	case TEE_TYPE_HMAC_SHA3_384:
+	case TEE_TYPE_HMAC_SHA3_512:
 	case TEE_TYPE_CHACHA20:
 	case TEE_TYPE_POLY1305:
 	case TEE_TYPE_GENERIC_SECRET:
@@ -5530,12 +5538,17 @@ static void xtest_tee_test_4007_symmetric(ADBG_Case_t *c)
 		{ 0, "DES", TEE_TYPE_DES, 56, 56, 56 /* valid size 56 */ },
 		{ 0, "DES3", TEE_TYPE_DES3, 56, 112,
 		  168 /* valid sizes 112, 168 */ },
-		{ 0, "HMAC-MD5", TEE_TYPE_HMAC_MD5, 8, 64, 512 },
-		{ 0, "HMAC-SHA1", TEE_TYPE_HMAC_SHA1, 8, 80, 512 },
-		{ 0, "HMAC-SHA224", TEE_TYPE_HMAC_SHA224, 8, 112, 512 },
-		{ 0, "HMAC-SHA256", TEE_TYPE_HMAC_SHA256, 8, 192, 1024 },
-		{ 0, "HMAC-SHA384", TEE_TYPE_HMAC_SHA384, 8, 256, 1024 },
-		{ 0, "HMAC-SHA512", TEE_TYPE_HMAC_SHA512, 8, 256, 1024 },
+		/* GP v1.4: HMAC keys have no minimum size */
+		{ 0, "HMAC-MD5", TEE_TYPE_HMAC_MD5, 8, 8, 512 },
+		{ 0, "HMAC-SHA1", TEE_TYPE_HMAC_SHA1, 8, 8, 512 },
+		{ 0, "HMAC-SHA224", TEE_TYPE_HMAC_SHA224, 8, 8, 512 },
+		{ 0, "HMAC-SHA256", TEE_TYPE_HMAC_SHA256, 8, 8, 1024 },
+		{ 0, "HMAC-SHA384", TEE_TYPE_HMAC_SHA384, 8, 8, 1024 },
+		{ 0, "HMAC-SHA512", TEE_TYPE_HMAC_SHA512, 8, 8, 1024 },
+		{ 0, "HMAC-SHA3-224", TEE_TYPE_HMAC_SHA3_224, 8, 8, 1152 },
+		{ 0, "HMAC-SHA3-256", TEE_TYPE_HMAC_SHA3_256, 8, 8, 1088 },
+		{ 0, "HMAC-SHA3-384", TEE_TYPE_HMAC_SHA3_384, 8, 8, 1088 },
+		{ 0, "HMAC-SHA3-512", TEE_TYPE_HMAC_SHA3_512, 8, 8, 1152 },
 		{ 0, "Generic secret", TEE_TYPE_GENERIC_SECRET, 8, 128, 4096 },
 		{ 0, "ChaCha20", TEE_TYPE_CHACHA20, 128, 128,
 		  256 /* valid sizes 128, 256 */ },
@@ -8909,3 +8922,156 @@ static void xtest_tee_test_4027(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4027, xtest_tee_test_4027,
 		 "PKCS5 padded cipher modes");
+
+/*
+ * HMAC key sizes of GP v1.4: no minimum, SHA-3 keys up to the hash block.
+ * MACs of "abc" computed with Python 3.14 hmac.
+ */
+static const uint8_t hmac_key_sizes_key[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+	0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+	0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+	0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+	0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67,
+	0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
+	0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
+	0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
+	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+	0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+};
+
+static const uint8_t hmac_key_sizes_empty_sha256[] = {
+	0xfd, 0x7a, 0xdb, 0x15, 0x2c, 0x05, 0xef, 0x80,
+	0xdc, 0xcf, 0x50, 0xa1, 0xfa, 0x4c, 0x05, 0xd5,
+	0xa3, 0xec, 0x6d, 0xa9, 0x55, 0x75, 0xfc, 0x31,
+	0x2a, 0xe7, 0xc5, 0xd0, 0x91, 0x83, 0x63, 0x51,
+};
+
+static const uint8_t hmac_key_sizes_one_sha1[] = {
+	0xf1, 0x99, 0x77, 0xfa, 0x1f, 0x3d, 0x1b, 0x86,
+	0x7d, 0x9a, 0xb5, 0x44, 0x92, 0xde, 0x48, 0xe2,
+	0xc6, 0xf9, 0xb3, 0xd2,
+};
+
+static const uint8_t hmac_key_sizes_sha3_224[] = {
+	0x58, 0x37, 0x06, 0xe4, 0x19, 0x77, 0xd2, 0xc7,
+	0x5b, 0xb9, 0x08, 0x70, 0x22, 0xf4, 0x1f, 0x6e,
+	0x28, 0x96, 0xcd, 0x1c, 0x10, 0x8b, 0xe1, 0x30,
+	0x64, 0x46, 0xe9, 0xd2,
+};
+
+static const uint8_t hmac_key_sizes_sha3_256[] = {
+	0x9d, 0x7b, 0x3c, 0x58, 0x6a, 0xe9, 0x79, 0x5d,
+	0x6d, 0x36, 0x39, 0x07, 0xb9, 0x53, 0x8f, 0x34,
+	0xf7, 0x91, 0x7d, 0x2c, 0xda, 0xed, 0x78, 0xa3,
+	0x47, 0x61, 0xd9, 0x34, 0xda, 0xc8, 0x00, 0xcf,
+};
+
+static const uint8_t hmac_key_sizes_sha3_512[] = {
+	0xf6, 0xf5, 0xd3, 0x1c, 0x9e, 0xcb, 0x74, 0xff,
+	0xee, 0x3c, 0x0e, 0x36, 0xab, 0xf2, 0xb1, 0x69,
+	0x08, 0x0a, 0x8c, 0x34, 0x7c, 0x27, 0x1f, 0xa1,
+	0xbd, 0x7a, 0xae, 0x19, 0x88, 0xb7, 0xeb, 0x1a,
+	0x83, 0x30, 0x14, 0xdf, 0x2f, 0xdf, 0x50, 0xd1,
+	0x8f, 0xf6, 0xc2, 0xc1, 0x01, 0x29, 0x51, 0x2d,
+	0x0a, 0xa2, 0x5e, 0xa0, 0xb3, 0xd2, 0x54, 0x20,
+	0x51, 0xa4, 0x36, 0xbb, 0x60, 0x70, 0x72, 0x32,
+};
+
+static const uint8_t hmac_key_sizes_one[] = { 0x01 };
+static const uint8_t hmac_key_sizes_msg[] = { 'a', 'b', 'c' };
+
+static void hmac_key_size_case(ADBG_Case_t *c, TEEC_Session *s,
+			       const char *name, uint32_t algo, uint32_t type,
+			       const uint8_t *key, size_t key_len,
+			       const uint8_t *mac, size_t mac_len)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key_handle = TEE_HANDLE_NULL;
+	TEE_Attribute attr = { };
+	size_t attr_count = 0;
+	uint8_t out[64] = { };
+	size_t out_len = sizeof(out);
+
+	Do_ADBG_BeginSubCase(c, "%s, %zu-bit key", name, key_len * 8);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, &op, algo, TEE_MODE_MAC,
+						key_len * 8)))
+		goto out;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s, type, key_len * 8,
+						       &key_handle)))
+		goto out;
+
+	xtest_add_attr(&attr_count, &attr, TEE_ATTR_SECRET_VALUE, key,
+		       key_len);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, key_handle, &attr,
+						       attr_count)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, op, key_handle)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mac_init(c, s, op, NULL, 0)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mac_final_compute(c, s, op, hmac_key_sizes_msg,
+					       sizeof(hmac_key_sizes_msg),
+					       out, &out_len)))
+		goto out;
+
+	ADBG_EXPECT_BUFFER(c, mac, mac_len, out, out_len);
+out:
+	if (key_handle != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key_handle));
+	if (op != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_operation(c, s, op));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4028(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	hmac_key_size_case(c, &session, "HMAC-SHA256", TEE_ALG_HMAC_SHA256,
+			   TEE_TYPE_HMAC_SHA256, NULL, 0,
+			   hmac_key_sizes_empty_sha256,
+			   sizeof(hmac_key_sizes_empty_sha256));
+	hmac_key_size_case(c, &session, "HMAC-SHA1", TEE_ALG_HMAC_SHA1,
+			   TEE_TYPE_HMAC_SHA1, hmac_key_sizes_one,
+			   sizeof(hmac_key_sizes_one), hmac_key_sizes_one_sha1,
+			   sizeof(hmac_key_sizes_one_sha1));
+	hmac_key_size_case(c, &session, "HMAC-SHA3-224", TEE_ALG_HMAC_SHA3_224,
+			   TEE_TYPE_HMAC_SHA3_224, hmac_key_sizes_key, 144,
+			   hmac_key_sizes_sha3_224,
+			   sizeof(hmac_key_sizes_sha3_224));
+	hmac_key_size_case(c, &session, "HMAC-SHA3-256", TEE_ALG_HMAC_SHA3_256,
+			   TEE_TYPE_HMAC_SHA3_256, hmac_key_sizes_key, 136,
+			   hmac_key_sizes_sha3_256,
+			   sizeof(hmac_key_sizes_sha3_256));
+	hmac_key_size_case(c, &session, "HMAC-SHA3-512", TEE_ALG_HMAC_SHA3_512,
+			   TEE_TYPE_HMAC_SHA3_512, hmac_key_sizes_key, 144,
+			   hmac_key_sizes_sha3_512,
+			   sizeof(hmac_key_sizes_sha3_512));
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4028, xtest_tee_test_4028,
+		 "Test TEE Internal API HMAC key sizes of GP v1.4");
