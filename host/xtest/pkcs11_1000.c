@@ -15907,3 +15907,204 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1050, xtest_pkcs11_test_1050,
 		 "PKCS11: HKDF derive, more RFC 5869 values and checks");
+
+/* HKDF with SHA-3, RFC 5869 A.1 inputs: Python 3.14 hmac / hashlib */
+static const uint8_t hkdf_sha3_224_okm[] = {
+	0x50, 0x58, 0x86, 0x7f, 0xc7, 0xbd, 0xb1, 0x18,
+	0xce, 0x6a, 0x70, 0x3a, 0xdd, 0x6e, 0xdb, 0xf8,
+	0xe2, 0xce, 0x21, 0xf5, 0x76, 0x6c, 0xfc, 0x2e,
+	0x66, 0x2e, 0x1a, 0x36, 0xff, 0x69, 0x22, 0xfa,
+	0x96, 0xfc, 0x14, 0x95, 0x17, 0xcf, 0x1e, 0x45,
+	0x1f, 0xe6,
+};
+
+static const uint8_t hkdf_sha3_256_okm[] = {
+	0x0c, 0x51, 0x60, 0x50, 0x1d, 0x65, 0x02, 0x1d,
+	0xea, 0xf2, 0xc1, 0x4f, 0x5a, 0xbc, 0xe0, 0x4c,
+	0x5b, 0xd2, 0x63, 0x5a, 0xbc, 0xee, 0xba, 0x61,
+	0xc2, 0xed, 0xb6, 0xe8, 0xed, 0x72, 0x67, 0x49,
+	0x00, 0x55, 0x77, 0x28, 0xf2, 0xc9, 0xf2, 0xc4,
+	0xc1, 0x79,
+};
+
+static const uint8_t hkdf_sha3_384_okm[] = {
+	0x13, 0x8d, 0x85, 0x21, 0xe5, 0xa3, 0x46, 0xa9,
+	0xcb, 0x77, 0x0f, 0x76, 0x2b, 0x9c, 0x04, 0xd9,
+	0xca, 0x31, 0x74, 0x09, 0xfb, 0x6a, 0x3e, 0xf9,
+	0xcb, 0x90, 0x52, 0x28, 0x38, 0x55, 0x89, 0xae,
+	0x88, 0x3b, 0xbe, 0x8b, 0x07, 0xb0, 0x09, 0xf0,
+	0xe0, 0x8b,
+};
+
+static const uint8_t hkdf_sha3_512_okm[] = {
+	0x40, 0xe9, 0xf1, 0x7e, 0x9b, 0xf2, 0xef, 0x99,
+	0x42, 0x5c, 0x2b, 0x23, 0xcc, 0xdf, 0x20, 0xa0,
+	0x18, 0xea, 0x55, 0x13, 0xf9, 0xae, 0x68, 0xe1,
+	0xea, 0x8c, 0x62, 0x6d, 0xeb, 0x57, 0xdf, 0xa4,
+	0xd5, 0x6c, 0x27, 0xcc, 0xf2, 0xa2, 0xa2, 0x44,
+	0x88, 0xa5,
+};
+
+/* A CKK_HKDF base key, SHA-3 pseudo-random functions */
+static void cktest_hkdf_sha3(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static const struct {
+		const char *name;
+		CK_MECHANISM_TYPE prf;
+		const uint8_t *okm;
+	} v[] = {
+		{ "SHA3-224", CKM_SHA3_224, hkdf_sha3_224_okm },
+		{ "SHA3-256", CKM_SHA3_256, hkdf_sha3_256_okm },
+		{ "SHA3-384", CKM_SHA3_384, hkdf_sha3_384_okm },
+		{ "SHA3-512", CKM_SHA3_512, hkdf_sha3_512_okm },
+	};
+	CK_HKDF_PARAMS params = {
+		.bExtract = CK_TRUE,
+		.bExpand = CK_TRUE,
+		.ulSaltType = CKF_HKDF_SALT_DATA,
+		.pSalt = hkdf_a1_salt,
+		.ulSaltLen = sizeof(hkdf_a1_salt),
+		.pInfo = hkdf_a1_info,
+		.ulInfoLen = sizeof(hkdf_a1_info),
+	};
+	CK_ULONG len = sizeof(hkdf_sha3_224_okm);
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &cktest_hkdf_secret, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &cktest_hkdf_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_SENSITIVE, &cktest_hkdf_false, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &cktest_hkdf_true, sizeof(CK_BBOOL) },
+		{ CKA_VALUE_LEN, &len, sizeof(len) },
+	};
+	CK_MECHANISM mech = { CKM_HKDF_DERIVE, &params, sizeof(params) };
+	CK_OBJECT_HANDLE base = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t value[64] = { };
+	CK_ATTRIBUTE get = { CKA_VALUE, value, sizeof(value) };
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_hkdf_key(session, CKK_HKDF, CK_TRUE,
+						  hkdf_ikm_0b,
+						  sizeof(hkdf_ikm_0b), &base)))
+		return;
+
+	for (n = 0; n < ARRAY_SIZE(v); n++) {
+		Do_ADBG_BeginSubCase(c, "CKK_HKDF base key, %s", v[n].name);
+		params.prfHashMechanism = v[n].prf;
+		get.ulValueLen = sizeof(value);
+		if (ADBG_EXPECT_CK_OK(c, C_DeriveKey(session, &mech, base,
+						     tmpl, ARRAY_SIZE(tmpl),
+						     &key))) {
+			if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session,
+								     key,
+								     &get, 1)))
+				ADBG_EXPECT_BUFFER(c, v[n].okm, len, value,
+						   get.ulValueLen);
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+		}
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, base));
+}
+
+/* CKM_HKDF_KEY_GEN: a random CKK_HKDF key for derivation only */
+static void cktest_hkdf_key_gen(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_ULONG len = 32;
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_VALUE_LEN, &len, sizeof(len) },
+		{ CKA_DERIVE, &cktest_hkdf_true, sizeof(CK_BBOOL) },
+		{ CKA_SIGN, &cktest_hkdf_true, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE no_len_tmpl[] = {
+		{ CKA_DERIVE, &cktest_hkdf_true, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE generic_tmpl[] = {
+		{ CKA_KEY_TYPE, &cktest_hkdf_generic, sizeof(CK_KEY_TYPE) },
+		{ CKA_VALUE_LEN, &len, sizeof(len) },
+	};
+	CK_HKDF_PARAMS params = {
+		.bExtract = CK_TRUE,
+		.bExpand = CK_TRUE,
+		.prfHashMechanism = CKM_SHA256,
+		.ulSaltType = CKF_HKDF_SALT_NULL,
+	};
+	CK_MECHANISM gen = { CKM_HKDF_KEY_GEN, NULL, 0 };
+	CK_MECHANISM hmac = { CKM_SHA256_HMAC, NULL, 0 };
+	CK_MECHANISM derive = { CKM_HKDF_DERIVE, &params, sizeof(params) };
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE derived = CK_INVALID_HANDLE;
+	CK_KEY_TYPE type = CKK_VENDOR_DEFINED;
+	CK_ULONG value_len = 0;
+	CK_BBOOL local = CK_FALSE;
+	CK_ATTRIBUTE get[] = {
+		{ CKA_KEY_TYPE, &type, sizeof(type) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+		{ CKA_LOCAL, &local, sizeof(local) },
+	};
+
+	Do_ADBG_BeginSubCase(c, "CKM_HKDF_KEY_GEN");
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKey(session, &gen, tmpl,
+						ARRAY_SIZE(tmpl), &key)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, key, get,
+						     ARRAY_SIZE(get)))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, type, ==, CKK_HKDF);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, value_len, ==, len);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, local, ==, CK_TRUE);
+	}
+
+	/* A key of HKDF, not of HMAC */
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_FUNCTION_NOT_PERMITTED,
+			      C_SignInit(session, &hmac, key));
+
+	/* The template need not give the class of the derived key */
+	if (ADBG_EXPECT_CK_OK(c, C_DeriveKey(session, &derive, key, generic_tmpl,
+					     ARRAY_SIZE(generic_tmpl), &derived)))
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, derived));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+
+	/* No length, another key type */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKey(session, &gen, no_len_tmpl,
+					    ARRAY_SIZE(no_len_tmpl), &key));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      C_GenerateKey(session, &gen, generic_tmpl,
+					    ARRAY_SIZE(generic_tmpl), &key));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1051(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_HKDF_KEY_GEN,
+						    &info))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==, CKF_GENERATE);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 1);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 512);
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	cktest_hkdf_sha3(c, session);
+	cktest_hkdf_key_gen(c, session);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1051, xtest_pkcs11_test_1051,
+		 "PKCS11: HKDF keys and SHA-3 pseudo-random functions");
