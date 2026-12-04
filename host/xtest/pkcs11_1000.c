@@ -12837,6 +12837,14 @@ static const uint8_t sha3_512_hmac[] = {
 	0xe9, 0xc4, 0xeb, 0xb6, 0xb9, 0x37, 0xa7, 0x0a,
 };
 
+/* HMAC-SHA3-256 with a 130-byte key, value i * 5 */
+static const uint8_t sha3_256_hmac_long130[] = {
+	0xe5, 0xe0, 0xdf, 0x12, 0x65, 0x29, 0xd6, 0x3a,
+	0xaa, 0x76, 0x7e, 0x9b, 0x23, 0x91, 0xbd, 0x09,
+	0xf4, 0xe4, 0x89, 0x76, 0xbb, 0x57, 0x34, 0x76,
+	0xb4, 0xb7, 0x8e, 0xd0, 0xda, 0x1d, 0x6f, 0xbd,
+};
+
 static const uint8_t sha3_256_hmac_long140[] = {
 	0xd4, 0xe2, 0x5f, 0x2f, 0x07, 0x28, 0xb1, 0x49,
 	0xad, 0x7d, 0x4b, 0x67, 0xff, 0xf4, 0x5b, 0x6e,
@@ -13035,15 +13043,19 @@ static void cktest_s3_keys(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 	}
 
 	/*
-	 * Longer than the TEE takes, not longer than the SHA3-256 block:
-	 * neither usable as it is nor to be hashed
+	 * Longer than 128 bytes, the largest HMAC-SHA3-256 key of GP v1.4,
+	 * not longer than the block: used as it is, the TEE takes it
 	 */
 	for (n = 0; n < 130; n++)
 		long_value[n] = 5 * n;
 	if (ADBG_EXPECT_CK_OK(c, cktest_s3_key(session, &generic, long_value,
 					       130, &key))) {
-		ADBG_EXPECT_CK_RESULT(c, CKR_KEY_SIZE_RANGE,
-				      C_SignInit(session, &hmac256, key));
+		len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, cktest_s3_hmac(session, &hmac256,
+							key, out, &len)))
+			ADBG_EXPECT_BUFFER(c, sha3_256_hmac_long130,
+					   sizeof(sha3_256_hmac_long130), out,
+					   len);
 		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
 	}
 
