@@ -632,6 +632,18 @@ static const uint8_t pbkdf2_sha512_5_dkm[] = {
 	0x68
 };
 
+/*
+ * PBKDF2-HMAC-SHA256 with an empty password, salt "salt" and 1000
+ * iterations: computed with Python 3.14 hashlib.pbkdf2_hmac()
+ */
+#define pbkdf2_sha256_empty_salt pbkdf2_1_salt
+static const uint8_t pbkdf2_sha256_empty_dkm[] = {
+	0x94, 0xfb, 0x56, 0xaf, 0x3e, 0xa2, 0x2e, 0x5d,
+	0x3e, 0xd1, 0xb0, 0x54, 0x08, 0x5b, 0x13, 0x6c,
+	0xa3, 0x01, 0xb7, 0x5d, 0x8b, 0x40, 0x6c, 0x80,
+	0x2c, 0x48, 0x94, 0x79, 0xf2, 0x73, 0x87, 0xc6,
+};
+
 /* SHA512 Test Case 6 */
 static const uint8_t pbkdf2_sha512_6_password[] = {
 	'p', 'a', 's', 's', '\0', 'w', 'o', 'r',
@@ -1034,6 +1046,14 @@ static void xtest_test_derivation_pbkdf2(ADBG_Case_t *c, TEEC_Session *session)
 		PBKDF2_SHA_TEST(15, TEE_ALG_PBKDF2_HMAC_SHA256_DERIVE_KEY, 256, 4),
 		PBKDF2_SHA_TEST(0, TEE_ALG_PBKDF2_HMAC_SHA256_DERIVE_KEY, 256, 5),
 		PBKDF2_SHA_TEST(0, TEE_ALG_PBKDF2_HMAC_SHA256_DERIVE_KEY, 256, 6),
+		{
+			0, "PBKDF2-HMAC-SHA256 empty password",
+			TEE_ALG_PBKDF2_HMAC_SHA256_DERIVE_KEY, NULL, 0,
+			pbkdf2_sha256_empty_salt,
+			sizeof(pbkdf2_sha256_empty_salt), 1000,
+			pbkdf2_sha256_empty_dkm,
+			sizeof(pbkdf2_sha256_empty_dkm),
+		},
 
 		/* PBKDF2-HMAC-SHA384 */
 		PBKDF2_SHA_TEST(0, TEE_ALG_PBKDF2_HMAC_SHA384_DERIVE_KEY, 384, 1),
