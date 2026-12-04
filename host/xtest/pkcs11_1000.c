@@ -16271,3 +16271,212 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1052, xtest_pkcs11_test_1052,
 		 "PKCS11: a derivation creates a secret key");
+
+/*
+ * CKM_HKDF_DATA: values computed with Python 3.14 hmac, expand only from
+ * a 32-byte PRK 0x20..0x3f, or extract and expand with salt "salt"
+ */
+static uint8_t hkdf_data_prk[32] = {
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+	0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
+	0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
+};
+
+/* RFC 8446 HkdfLabel: length 12, "tls13 iv", no context */
+static uint8_t hkdf_data_tls13_iv_info[] = {
+	0x00, 0x0c, 0x08, 't', 'l', 's', '1', '3', ' ', 'i', 'v', 0x00,
+};
+
+static const uint8_t hkdf_data_tls13_iv[] = {
+	0xe0, 0xa1, 0x9f, 0x74, 0x44, 0x4f, 0x6a, 0xd9,
+	0xab, 0x16, 0x0d, 0x17,
+};
+
+/* The HKDF TLS Token profile writing: length 12, "tls iv", a zero */
+static uint8_t hkdf_data_profile_iv_info[] = {
+	0x00, 0x0c, 't', 'l', 's', ' ', 'i', 'v', 0x00,
+};
+
+static const uint8_t hkdf_data_profile_iv[] = {
+	0x32, 0x88, 0x56, 0x7d, 0xb4, 0x4c, 0x2d, 0xce,
+	0x58, 0xe9, 0x18, 0xf4,
+};
+
+/* "tls13 iv" with a length 16 that is not the data length 12 */
+static uint8_t hkdf_data_wrong_len_info[] = {
+	0x00, 0x10, 0x08, 't', 'l', 's', '1', '3', ' ', 'i', 'v', 0x00,
+};
+
+static uint8_t hkdf_data_salt[] = { 's', 'a', 'l', 't' };
+static uint8_t hkdf_data_app_info[] = { 'a', 'p', 'p' };
+
+static const uint8_t hkdf_data_readable_okm[] = {
+	0x43, 0x0f, 0x5c, 0x90, 0x62, 0x48, 0xae, 0xc0,
+	0x94, 0x22, 0x8a, 0x8a, 0x55, 0xc6, 0xc3, 0x63,
+};
+
+static CK_RV cktest_hkdf_data_key(CK_SESSION_HANDLE session, CK_BBOOL readable,
+				  CK_OBJECT_HANDLE *key)
+{
+	CK_OBJECT_CLASS secret = CKO_SECRET_KEY;
+	CK_KEY_TYPE generic = CKK_GENERIC_SECRET;
+	CK_BBOOL sensitive = !readable;
+	CK_BBOOL extractable = readable;
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &secret, sizeof(secret) },
+		{ CKA_KEY_TYPE, &generic, sizeof(generic) },
+		{ CKA_VALUE, hkdf_data_prk, sizeof(hkdf_data_prk) },
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &sensitive, sizeof(sensitive) },
+		{ CKA_EXTRACTABLE, &extractable, sizeof(extractable) },
+	};
+
+	return C_CreateObject(session, tmpl, ARRAY_SIZE(tmpl), key);
+}
+
+/* Derive a data object of @len bytes; compare its value if @expected */
+static void cktest_hkdf_data(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			     CK_OBJECT_HANDLE base, CK_HKDF_PARAMS *params,
+			     CK_OBJECT_CLASS class, CK_ULONG len,
+			     CK_RV expected_rv, const uint8_t *expected)
+{
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &class, sizeof(class) },
+		{ CKA_VALUE_LEN, &len, sizeof(len) },
+	};
+	CK_MECHANISM mech = { CKM_HKDF_DATA, params, sizeof(*params) };
+	CK_OBJECT_HANDLE obj = CK_INVALID_HANDLE;
+	CK_OBJECT_CLASS got_class = CKO_VENDOR_DEFINED;
+	CK_ULONG value_len = 0;
+	uint8_t value[64] = { };
+	CK_ATTRIBUTE get[] = {
+		{ CKA_CLASS, &got_class, sizeof(got_class) },
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	CK_ATTRIBUTE get_len = { CKA_VALUE_LEN, &value_len,
+				 sizeof(value_len) };
+
+	if (!ADBG_EXPECT_CK_RESULT(c, expected_rv,
+				   C_DeriveKey(session, &mech, base, tmpl,
+					       ARRAY_SIZE(tmpl), &obj)) ||
+	    expected_rv != CKR_OK)
+		return;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, obj, get,
+						     ARRAY_SIZE(get)))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, got_class, ==, CKO_DATA);
+		ADBG_EXPECT_BUFFER(c, expected, len, value, get[1].ulValueLen);
+	}
+	/* A data object has no CKA_VALUE_LEN */
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_TYPE_INVALID,
+			      C_GetAttributeValue(session, obj, &get_len, 1));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj));
+}
+
+static void xtest_pkcs11_test_1053(ADBG_Case_t *c)
+{
+	CK_HKDF_PARAMS expand = {
+		.bExtract = CK_FALSE,
+		.bExpand = CK_TRUE,
+		.prfHashMechanism = CKM_SHA256,
+		.ulSaltType = CKF_HKDF_SALT_NULL,
+	};
+	CK_HKDF_PARAMS both = {
+		.bExtract = CK_TRUE,
+		.bExpand = CK_TRUE,
+		.prfHashMechanism = CKM_SHA256,
+		.ulSaltType = CKF_HKDF_SALT_DATA,
+		.pSalt = hkdf_data_salt,
+		.ulSaltLen = sizeof(hkdf_data_salt),
+		.pInfo = hkdf_data_app_info,
+		.ulInfoLen = sizeof(hkdf_data_app_info),
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE sensitive = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE readable = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_HKDF_DATA,
+						    &info)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==, CKF_DERIVE);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, cktest_hkdf_data_key(session, CK_FALSE,
+						       &sensitive)) ||
+	    !ADBG_EXPECT_CK_OK(c, cktest_hkdf_data_key(session, CK_TRUE,
+						       &readable)))
+		goto out_close_session;
+
+	Do_ADBG_BeginSubCase(c, "TLS IVs from a sensitive key");
+	expand.pInfo = hkdf_data_tls13_iv_info;
+	expand.ulInfoLen = sizeof(hkdf_data_tls13_iv_info);
+	cktest_hkdf_data(c, session, sensitive, &expand, CKO_DATA, 12, CKR_OK,
+			 hkdf_data_tls13_iv);
+	expand.pInfo = hkdf_data_profile_iv_info;
+	expand.ulInfoLen = sizeof(hkdf_data_profile_iv_info);
+	cktest_hkdf_data(c, session, sensitive, &expand, CKO_DATA, 12, CKR_OK,
+			 hkdf_data_profile_iv);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Other requests on a sensitive key");
+	/* The length in the label is not the data length */
+	expand.pInfo = hkdf_data_wrong_len_info;
+	expand.ulInfoLen = sizeof(hkdf_data_wrong_len_info);
+	cktest_hkdf_data(c, session, sensitive, &expand, CKO_DATA, 12,
+			 CKR_MECHANISM_PARAM_INVALID, NULL);
+	/* Another label */
+	expand.pInfo = hkdf_data_app_info;
+	expand.ulInfoLen = sizeof(hkdf_data_app_info);
+	cktest_hkdf_data(c, session, sensitive, &expand, CKO_DATA, 12,
+			 CKR_MECHANISM_PARAM_INVALID, NULL);
+	/* An IV label, but extract first: the PRK of the key */
+	both.pInfo = hkdf_data_tls13_iv_info;
+	both.ulInfoLen = sizeof(hkdf_data_tls13_iv_info);
+	cktest_hkdf_data(c, session, sensitive, &both, CKO_DATA, 12,
+			 CKR_MECHANISM_PARAM_INVALID, NULL);
+	both.pInfo = hkdf_data_app_info;
+	both.ulInfoLen = sizeof(hkdf_data_app_info);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Any request on a readable key");
+	cktest_hkdf_data(c, session, readable, &both, CKO_DATA,
+			 sizeof(hkdf_data_readable_okm), CKR_OK,
+			 hkdf_data_readable_okm);
+	/* A sensitive salt key */
+	both.ulSaltType = CKF_HKDF_SALT_KEY;
+	both.pSalt = NULL;
+	both.ulSaltLen = 0;
+	both.hSaltKey = sensitive;
+	cktest_hkdf_data(c, session, readable, &both, CKO_DATA,
+			 sizeof(hkdf_data_readable_okm),
+			 CKR_MECHANISM_PARAM_INVALID, NULL);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "A data object only");
+	expand.pInfo = hkdf_data_tls13_iv_info;
+	expand.ulInfoLen = sizeof(hkdf_data_tls13_iv_info);
+	cktest_hkdf_data(c, session, sensitive, &expand, CKO_SECRET_KEY, 12,
+			 CKR_TEMPLATE_INCONSISTENT, NULL);
+	Do_ADBG_EndSubCase(c, NULL);
+
+out_close_session:
+	if (readable != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, readable));
+	if (sensitive != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, sensitive));
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1053, xtest_pkcs11_test_1053,
+		 "PKCS11: CKM_HKDF_DATA for TLS IVs and readable keys");
