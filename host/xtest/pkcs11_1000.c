@@ -14375,3 +14375,138 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1046, xtest_pkcs11_test_1046,
 		 "PKCS11: PKCS #5 PBKDF2 key generation");
+
+/* ECDH on P-256: values computed with Python cryptography 46 */
+static uint8_t ecdh_p256_params[] = {
+	0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+};
+
+static uint8_t ecdh_p256_a_priv[] = {
+	0x1d, 0x7e, 0x3c, 0x9b, 0x5a, 0x0f, 0x2e, 0x4d,
+	0x6c, 0x8b, 0x1a, 0x3f, 0x5e, 0x7d, 0x9c, 0x0b,
+	0x2a, 0x4f, 0x6e, 0x8d, 0x1c, 0x3b, 0x5a, 0x7f,
+	0x9e, 0x0d, 0x2c, 0x4b, 0x6a, 0x8f, 0x1e, 0x3d,
+};
+
+/* Uncompressed point of the other party, raw as ANSI X9.62 A.5.2 */
+static uint8_t ecdh_p256_b_pub[] = {
+	0x04, 0x90, 0xd6, 0xec, 0x11, 0x06, 0xbd, 0x29,
+	0xb9, 0xf7, 0x97, 0xf3, 0xa4, 0xdd, 0x56, 0xe3,
+	0x0d, 0x0f, 0x55, 0xcb, 0x4b, 0x00, 0x3b, 0x27,
+	0x21, 0xa5, 0xb4, 0xe8, 0x1c, 0x5f, 0x77, 0x8c,
+	0xef, 0xe9, 0xb2, 0xe1, 0x2d, 0xec, 0x51, 0x0a,
+	0x76, 0xa8, 0x95, 0x1b, 0x01, 0x2f, 0x4a, 0xea,
+	0xe1, 0x64, 0xf5, 0x1f, 0x4c, 0xce, 0x00, 0xac,
+	0x1c, 0x68, 0x43, 0x25, 0xcb, 0x27, 0x4d, 0x74,
+	0xa5,
+};
+
+static const uint8_t ecdh_p256_secret[] = {
+	0xc9, 0xa5, 0xc0, 0x47, 0xea, 0x87, 0x28, 0x37,
+	0xe3, 0xa5, 0x5e, 0xda, 0x35, 0x56, 0xf7, 0x58,
+	0xe3, 0x79, 0x41, 0x31, 0x84, 0x07, 0xfc, 0x59,
+	0x98, 0xbc, 0x5a, 0x96, 0x20, 0x10, 0xf9, 0xf1,
+};
+
+static CK_BBOOL cktest_ecdh_true = CK_TRUE;
+static CK_BBOOL cktest_ecdh_false = CK_FALSE;
+static CK_OBJECT_CLASS cktest_ecdh_private = CKO_PRIVATE_KEY;
+static CK_OBJECT_CLASS cktest_ecdh_secret = CKO_SECRET_KEY;
+static CK_KEY_TYPE cktest_ecdh_generic = CKK_GENERIC_SECRET;
+static CK_ULONG cktest_ecdh_secret_len = 32;
+
+static CK_ATTRIBUTE cktest_ecdh_derived_tmpl[] = {
+	{ CKA_CLASS, &cktest_ecdh_secret, sizeof(CK_OBJECT_CLASS) },
+	{ CKA_KEY_TYPE, &cktest_ecdh_generic, sizeof(CK_KEY_TYPE) },
+	{ CKA_VALUE_LEN, &cktest_ecdh_secret_len, sizeof(CK_ULONG) },
+	{ CKA_SENSITIVE, &cktest_ecdh_false, sizeof(CK_BBOOL) },
+	{ CKA_EXTRACTABLE, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+};
+
+/* Derive a 32-byte secret and compare it, if @secret, to the expected */
+static void cktest_ecdh_derive(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       CK_OBJECT_HANDLE key, CK_ECDH1_DERIVE_PARAMS *p,
+			       CK_RV expected_rv, const uint8_t *secret)
+{
+	CK_MECHANISM mech = { CKM_ECDH1_DERIVE, p, sizeof(*p) };
+	CK_OBJECT_HANDLE derived = CK_INVALID_HANDLE;
+	uint8_t value[32] = { };
+	CK_ATTRIBUTE get = { CKA_VALUE, value, sizeof(value) };
+
+	if (!ADBG_EXPECT_CK_RESULT(c, expected_rv,
+				   C_DeriveKey(session, &mech, key,
+					       cktest_ecdh_derived_tmpl,
+					       ARRAY_SIZE(cktest_ecdh_derived_tmpl),
+					       &derived)) ||
+	    expected_rv != CKR_OK)
+		return;
+
+	if (secret &&
+	    ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, derived, &get,
+						     1)))
+		ADBG_EXPECT_BUFFER(c, secret, 32, value, get.ulValueLen);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, derived));
+}
+
+static void xtest_pkcs11_test_1047(ADBG_Case_t *c)
+{
+	CK_KEY_TYPE ec = CKK_EC;
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_CLASS, &cktest_ecdh_private, sizeof(CK_OBJECT_CLASS) },
+		{ CKA_KEY_TYPE, &ec, sizeof(ec) },
+		{ CKA_EC_PARAMS, ecdh_p256_params, sizeof(ecdh_p256_params) },
+		{ CKA_VALUE, ecdh_p256_a_priv, sizeof(ecdh_p256_a_priv) },
+		{ CKA_DERIVE, &cktest_ecdh_true, sizeof(CK_BBOOL) },
+	};
+	uint8_t shared[] = { 0x01, 0x02, 0x03, 0x04 };
+	CK_ECDH1_DERIVE_PARAMS params = { };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_tmpl,
+						 ARRAY_SIZE(priv_tmpl), &key)))
+		goto out_close_session;
+
+	params.kdf = CKD_NULL;
+	params.pPublicData = ecdh_p256_b_pub;
+	params.ulPublicDataLen = sizeof(ecdh_p256_b_pub);
+
+	Do_ADBG_BeginSubCase(c, "ECDH P-256 with CKD_NULL");
+	cktest_ecdh_derive(c, session, key, &params, CKR_OK, ecdh_p256_secret);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	/* Both are refused, and a derivation works after them */
+	Do_ADBG_BeginSubCase(c, "Shared data with CKD_NULL, no public data");
+	params.pSharedData = shared;
+	params.ulSharedDataLen = sizeof(shared);
+	cktest_ecdh_derive(c, session, key, &params,
+			   CKR_MECHANISM_PARAM_INVALID, NULL);
+	params.pSharedData = NULL;
+	params.ulSharedDataLen = 0;
+	params.pPublicData = NULL;
+	params.ulPublicDataLen = 0;
+	cktest_ecdh_derive(c, session, key, &params,
+			   CKR_MECHANISM_PARAM_INVALID, NULL);
+	params.pPublicData = ecdh_p256_b_pub;
+	params.ulPublicDataLen = sizeof(ecdh_p256_b_pub);
+	cktest_ecdh_derive(c, session, key, &params, CKR_OK, ecdh_p256_secret);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1047, xtest_pkcs11_test_1047,
+		 "PKCS11: ECDH key derivation on P-256");
