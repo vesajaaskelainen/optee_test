@@ -5033,6 +5033,7 @@ static void xtest_pkcs11_test_1018(ADBG_Case_t *c)
 	int ret = 0;
 #endif
 	size_t i = 0;
+	size_t n = 0;
 
 	rv = init_lib_and_find_token_slot(&slot, PIN_AUTH);
 	if (!ADBG_EXPECT_CK_OK(c, rv))
@@ -5084,8 +5085,8 @@ static void xtest_pkcs11_test_1018(ADBG_Case_t *c)
 			goto out;
 
 		/* Verify that end of buffer is still 0xCC */
-		for (i = expect_digest_size; i < sizeof(digest); i++)
-			if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, digest[i], ==,
+		for (n = expect_digest_size; n < sizeof(digest); n++)
+			if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, digest[n], ==,
 							  0xCC))
 				goto out;
 
@@ -5122,8 +5123,8 @@ static void xtest_pkcs11_test_1018(ADBG_Case_t *c)
 			goto out;
 
 		/* Verify that end of buffer is still 0xCC */
-		for (i = expect_digest_size; i < sizeof(digest); i++)
-			if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, digest[i], ==,
+		for (n = expect_digest_size; n < sizeof(digest); n++)
+			if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, digest[n], ==,
 							  0xCC))
 				goto out;
 
