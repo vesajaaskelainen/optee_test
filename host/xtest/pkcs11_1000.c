@@ -15175,6 +15175,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE salt_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
+			{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE, (void *)hkdf_rfc5869_a1_salt,
 			  sizeof(hkdf_rfc5869_a1_salt) },
 		};
@@ -15509,6 +15511,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
 			{ CKA_PRIVATE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
+			{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE },
 			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE, (void *)hkdf_rfc5869_a1_salt,
 			  sizeof(hkdf_rfc5869_a1_salt) },
