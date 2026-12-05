@@ -4471,15 +4471,15 @@ static const struct xtest_ac_case xtest_ac_eddsa_cases[] = {
 				ed25519ctx_rfc_8032_7_2, 0),
 
 	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_SIGN,
-			    ed25519ph_rfc_8032_7_3, 1),
+			    ed25519ph_rfc_8032_7_3_digest, 1),
 	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_VERIFY,
-			    ed25519ph_rfc_8032_7_3, 1),
+			    ed25519ph_rfc_8032_7_3_digest, 1),
 #ifdef TEE_ATTR_ED25519_PH
 	/* The same, with the v1.2 prehash flag GP v1.4 still lists */
 	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_SIGN,
-			    ed25519ph_rfc_8032_7_3, 2),
+			    ed25519ph_rfc_8032_7_3_digest, 2),
 	XTEST_AC_EDDSA_CASE(0, TEE_ALG_ED25519, TEE_MODE_VERIFY,
-			    ed25519ph_rfc_8032_7_3, 2),
+			    ed25519ph_rfc_8032_7_3_digest, 2),
 #endif
 };
 
