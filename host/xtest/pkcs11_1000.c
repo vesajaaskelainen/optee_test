@@ -19215,3 +19215,167 @@ close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1056, xtest_pkcs11_test_1056,
 		 "PKCS11: CKM_RSA_X_509 (raw RSA)");
+
+/* prime256v1 and secp384r1 (RFC 5480), the curves of test 4031 */
+static uint8_t cktest_p256_oid[] = {
+	0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+};
+
+static uint8_t cktest_p384_oid[] = { 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22 };
+
+struct cktest_ecdsa_any {
+	const char *name;
+	CK_MECHANISM_TYPE mech;
+	uint8_t *params;
+	size_t params_len;
+	const uint8_t *private;
+	const uint8_t *public_x;
+	const uint8_t *public_y;
+	size_t size;
+	const uint8_t *digest;
+	size_t digest_len;
+	const uint8_t *sig;
+};
+
+static const struct cktest_ecdsa_any cktest_ecdsa_any_cases[] = {
+	{
+		.name = "CKM_ECDSA_SHA384 with P-256",
+		.mech = CKM_ECDSA_SHA384,
+		.params = cktest_p256_oid,
+		.params_len = sizeof(cktest_p256_oid),
+		.private = ecdsa_any_p256_sha384_private,
+		.public_x = ecdsa_any_p256_sha384_public_x,
+		.public_y = ecdsa_any_p256_sha384_public_y,
+		.size = 32,
+		.digest = ecdsa_any_p256_sha384_digest,
+		.digest_len = sizeof(ecdsa_any_p256_sha384_digest),
+		.sig = ecdsa_any_p256_sha384_sig,
+	},
+	{
+		.name = "CKM_ECDSA_SHA256 with P-384",
+		.mech = CKM_ECDSA_SHA256,
+		.params = cktest_p384_oid,
+		.params_len = sizeof(cktest_p384_oid),
+		.private = ecdsa_any_p384_sha256_private,
+		.public_x = ecdsa_any_p384_sha256_public_x,
+		.public_y = ecdsa_any_p384_sha256_public_y,
+		.size = 48,
+		.digest = ecdsa_any_p384_sha256_digest,
+		.digest_len = sizeof(ecdsa_any_p384_sha256_digest),
+		.sig = ecdsa_any_p384_sha256_sig,
+	},
+};
+
+/* Verify @sig of @data with @key, expect @expected_rv */
+static void cktest_ecdsa_verify(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				CK_MECHANISM *mech, CK_OBJECT_HANDLE key,
+				const uint8_t *data, size_t data_len,
+				const uint8_t *sig, size_t sig_len,
+				CK_RV expected_rv)
+{
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, mech, key)))
+		ADBG_EXPECT_CK_RESULT(c, expected_rv,
+				      C_Verify(session, (CK_BYTE_PTR)data,
+					       data_len, (CK_BYTE_PTR)sig,
+					       sig_len));
+}
+
+static void cktest_ecdsa_any(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			     const struct cktest_ecdsa_any *t)
+{
+	CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+	CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+	CK_KEY_TYPE key_type = CKK_EC;
+	/* DER OCTET STRING of the uncompressed point 04 || X || Y */
+	uint8_t point[3 + 2 * 48] = { };
+	size_t point_len = 3 + 2 * t->size;
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_CLASS, &pub_class, sizeof(pub_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, t->params, t->params_len },
+		{ CKA_EC_POINT, point, point_len },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, t->params, t->params_len },
+		{ CKA_VALUE, (CK_VOID_PTR)t->private, t->size },
+	};
+	CK_MECHANISM mech = { t->mech, NULL, 0 };
+	CK_MECHANISM raw = { CKM_ECDSA, NULL, 0 };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	uint8_t sig[2 * 48] = { };
+	CK_ULONG sig_len = sizeof(sig);
+
+	point[0] = 0x04;
+	point[1] = 1 + 2 * t->size;
+	point[2] = 0x04;
+	memcpy(point + 3, t->public_x, t->size);
+	memcpy(point + 3 + t->size, t->public_y, t->size);
+
+	Do_ADBG_BeginSubCase(c, "%s", t->name);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, pub_tmpl,
+						 ARRAY_SIZE(pub_tmpl), &pub)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_tmpl,
+						 ARRAY_SIZE(priv_tmpl),
+						 &priv)))
+		goto out;
+
+	/* The signature of Python cryptography, of the message and digest */
+	cktest_ecdsa_verify(c, session, &mech, pub, ecdsa_any_msg,
+			    sizeof(ecdsa_any_msg), t->sig, 2 * t->size,
+			    CKR_OK);
+	cktest_ecdsa_verify(c, session, &raw, pub, t->digest, t->digest_len,
+			    t->sig, 2 * t->size, CKR_OK);
+
+	/* A signature of the token, both ways */
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mech, priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)ecdsa_any_msg,
+					 sizeof(ecdsa_any_msg), sig,
+					 &sig_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 2 * t->size))
+		goto out;
+	cktest_ecdsa_verify(c, session, &raw, pub, t->digest, t->digest_len,
+			    sig, sig_len, CKR_OK);
+
+	/* Another message does not verify */
+	cktest_ecdsa_verify(c, session, &mech, pub, ecdsa_any_msg,
+			    sizeof(ecdsa_any_msg) - 1, sig, sig_len,
+			    CKR_SIGNATURE_INVALID);
+out:
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1059(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot,
+						CKF_SERIAL_SESSION |
+						CKF_RW_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(cktest_ecdsa_any_cases); n++)
+		cktest_ecdsa_any(c, session, cktest_ecdsa_any_cases + n);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1059, xtest_pkcs11_test_1059,
+		 "PKCS11: ECDSA with a hash of another size than the curve");
