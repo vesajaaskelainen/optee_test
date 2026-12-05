@@ -19612,3 +19612,522 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1060, xtest_pkcs11_test_1060,
 		 "PKCS11: EC keys on Brainpool, secp256k1 and P-521 ECDH");
+
+#if defined(CKM_SLH_DSA) && defined(CKM_ML_DSA)
+#include <regression_4000_slhdsa_data.h>
+
+/* The longest message the TEE signs with pure SLH-DSA, if configured */
+#if __has_include(<conf.h>)
+#include <conf.h>
+#endif
+
+/* SLH-DSA (FIPS 205), PKCS#11 v3.2 section 6.69 */
+
+#define SLHDSA_SIG_MAX		49856
+
+static size_t slhdsa_n(CK_SLH_DSA_PARAMETER_SET_TYPE ps)
+{
+	return 16 + 8 * ((ps - 1) / 4);
+}
+
+static CK_RV slhdsa_import(CK_SESSION_HANDLE session, CK_OBJECT_CLASS class,
+			   CK_SLH_DSA_PARAMETER_SET_TYPE ps, const void *value,
+			   size_t value_len, CK_OBJECT_HANDLE *key)
+{
+	CK_KEY_TYPE key_type = CKK_SLH_DSA;
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &class, sizeof(class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ class == CKO_PRIVATE_KEY ? CKA_SIGN : CKA_VERIFY,
+		  &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_VALUE, (void *)value, value_len },
+	};
+
+	return C_CreateObject(session, attrs, ARRAY_SIZE(attrs), key);
+}
+
+static CK_RV slhdsa_generate(CK_SESSION_HANDLE session,
+			     CK_SLH_DSA_PARAMETER_SET_TYPE ps, bool sensitive,
+			     CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv)
+{
+	CK_MECHANISM mecha = { CKM_SLH_DSA_KEY_PAIR_GEN, NULL, 0 };
+	CK_BBOOL sens = sensitive ? CK_TRUE : CK_FALSE;
+	CK_BBOOL extr = sensitive ? CK_FALSE : CK_TRUE;
+	/* Class and key type come from the mechanism */
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &sens, sizeof(sens) },
+		{ CKA_EXTRACTABLE, &extr, sizeof(extr) },
+	};
+
+	return C_GenerateKeyPair(session, &mecha, pub_attrs,
+				 ARRAY_SIZE(pub_attrs), priv_attrs,
+				 ARRAY_SIZE(priv_attrs), pub, priv);
+}
+
+/* The SHA-256 of a buffer, computed by the token */
+static void test_slhdsa_mechanism_info(ADBG_Case_t *c, CK_SLOT_ID slot)
+{
+	static const CK_MECHANISM_TYPE mechas[] = {
+		CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA, CKM_HASH_SLH_DSA,
+		CKM_HASH_SLH_DSA_SHA224, CKM_HASH_SLH_DSA_SHA256,
+		CKM_HASH_SLH_DSA_SHA384, CKM_HASH_SLH_DSA_SHA512,
+		CKM_HASH_SLH_DSA_SHA3_224, CKM_HASH_SLH_DSA_SHA3_256,
+		CKM_HASH_SLH_DSA_SHA3_384, CKM_HASH_SLH_DSA_SHA3_512,
+		CKM_HASH_SLH_DSA_SHAKE128, CKM_HASH_SLH_DSA_SHAKE256,
+	};
+	CK_MECHANISM_INFO info = { };
+	CK_FLAGS flags = 0;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mechas); i++) {
+		if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, mechas[i],
+							     &info)))
+			return;
+		/* PKCS#11 v3.2: the sizes of the public keys in bytes */
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 32);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 64);
+		if (mechas[i] == CKM_SLH_DSA_KEY_PAIR_GEN)
+			flags = CKF_GENERATE_KEY_PAIR;
+		else
+			flags = CKF_SIGN | CKF_VERIFY;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ~CKF_HW, ==,
+					     flags);
+	}
+}
+
+/* NIST ACVP key pairs: imported, and refused with a wrong root */
+static void test_slhdsa_keys(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_OBJECT_HANDLE obj = CK_INVALID_HANDLE;
+	uint8_t bad[128] = { };
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(slhdsa_keygen_vectors); i++) {
+		const struct xtest_slhdsa_keygen_vector *v =
+			slhdsa_keygen_vectors + i;
+
+		if (ADBG_EXPECT_CK_OK(c, slhdsa_import(session,
+						       CKO_PRIVATE_KEY, v->ps,
+						       v->sk, v->sk_len,
+						       &obj)))
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj));
+		if (ADBG_EXPECT_CK_OK(c, slhdsa_import(session,
+						       CKO_PUBLIC_KEY, v->ps,
+						       v->pk, v->pk_len,
+						       &obj)))
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj));
+
+		memcpy(bad, v->sk, v->sk_len);
+		bad[v->sk_len - 1] ^= 1;
+		ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+				      slhdsa_import(session, CKO_PRIVATE_KEY,
+						    v->ps, bad, v->sk_len,
+						    &obj));
+		ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+				      slhdsa_import(session, CKO_PUBLIC_KEY,
+						    v->ps, v->pk,
+						    v->pk_len - 1, &obj));
+	}
+}
+
+/* The hash mechanism of CK_HASH_SIGN_ADDITIONAL_CONTEXT, 0 if none */
+static CK_MECHANISM_TYPE slhdsa_hash_of(uint32_t tee_alg)
+{
+	switch (tee_alg) {
+	case TEE_ALG_SHA224:
+		return CKM_SHA224;
+	case TEE_ALG_SHA256:
+		return CKM_SHA256;
+	case TEE_ALG_SHA384:
+		return CKM_SHA384;
+	case TEE_ALG_SHA512:
+		return CKM_SHA512;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * NIST ACVP signatures: deterministic signatures of known keys, with a
+ * context; the message of a HashSLH-DSA vector is the hash, as
+ * CKM_HASH_SLH_DSA takes it.
+ */
+static void test_slhdsa_vectors(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static uint8_t sig[SLHDSA_SIG_MAX];
+	CK_SIGN_ADDITIONAL_CONTEXT params = { };
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT hash_params = { };
+	CK_MECHANISM pure = { CKM_SLH_DSA, &params, sizeof(params) };
+	CK_MECHANISM prehashed = { CKM_HASH_SLH_DSA, &hash_params,
+				   sizeof(hash_params) };
+	CK_MECHANISM *mecha = NULL;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_ULONG sig_len = 0;
+	size_t skipped = 0;
+	size_t i = 0;
+
+	for (i = 0; i < ARRAY_SIZE(slhdsa_sig_vectors); i++) {
+		const struct xtest_slhdsa_sig_vector *v =
+			slhdsa_sig_vectors + i;
+
+		if (v->prehash) {
+			hash_params.hedgeVariant = CKH_DETERMINISTIC_REQUIRED;
+			hash_params.pContext = (CK_BYTE_PTR)v->ctx;
+			hash_params.ulContextLen = v->ctx_len;
+			hash_params.hash = slhdsa_hash_of(v->prehash);
+			/*
+			 * CKM_HASH_SLH_DSA takes a SHA-2 hash from the
+			 * client, and PKCS#11 has no digest mechanism for
+			 * SHAKE
+			 */
+			if (!hash_params.hash) {
+				skipped++;
+				continue;
+			}
+			mecha = &prehashed;
+		} else {
+			params.hedgeVariant = CKH_DETERMINISTIC_REQUIRED;
+			params.pContext = (CK_BYTE_PTR)v->ctx;
+			params.ulContextLen = v->ctx_len;
+			mecha = &pure;
+		}
+
+		if (!ADBG_EXPECT_CK_OK(c, slhdsa_import(session,
+							CKO_PUBLIC_KEY, v->ps,
+							v->pk, v->pk_len,
+							&pub)))
+			continue;
+
+		if (!v->sign) {
+			ADBG_EXPECT_CK_RESULT(c,
+				v->valid ? CKR_OK :
+				v->sig_len == 7856 ? CKR_SIGNATURE_INVALID :
+						     CKR_SIGNATURE_LEN_RANGE,
+				mldsa_verify(session, mecha, pub, v->msg,
+					     v->msg_len, v->sig, v->sig_len));
+			goto next;
+		}
+
+		if (!ADBG_EXPECT_CK_OK(c, slhdsa_import(session,
+							CKO_PRIVATE_KEY, v->ps,
+							v->sk, v->sk_len,
+							&priv)))
+			goto next;
+		sig_len = sizeof(sig);
+		if (ADBG_EXPECT_CK_OK(c, mldsa_sign(session, mecha, priv,
+						    v->msg, v->msg_len, sig,
+						    &sig_len)) &&
+		    ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, v->sig_len) &&
+		    mldsa_sha256_matches(c, sig, sig_len, v->sig_sha256,
+					 v->sig_sha256_len))
+			ADBG_EXPECT_CK_OK(c, mldsa_verify(session, mecha, pub,
+							  v->msg, v->msg_len,
+							  sig, sig_len));
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+next:
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	}
+
+	if (skipped)
+		Do_ADBG_Log("%zu HashSLH-DSA vectors skipped: their pre-hash is not SHA-2",
+			    skipped);
+}
+
+static void test_slhdsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				  CK_SLH_DSA_PARAMETER_SET_TYPE ps)
+{
+	static const uint8_t ctx[] = "xtest SLH-DSA context";
+	static const uint8_t msg[] = "xtest SLH-DSA message signed in parts";
+	static uint8_t sig1[SLHDSA_SIG_MAX];
+	static uint8_t sig2[SLHDSA_SIG_MAX];
+	size_t n = slhdsa_n(ps);
+	CK_SIGN_ADDITIONAL_CONTEXT det = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+		.pContext = (CK_BYTE_PTR)ctx,
+		.ulContextLen = sizeof(ctx),
+	};
+	CK_HASH_SIGN_ADDITIONAL_CONTEXT det_hash = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+		.hash = CKM_SHA256,
+	};
+	CK_SIGN_ADDITIONAL_CONTEXT det_noctx = {
+		.hedgeVariant = CKH_DETERMINISTIC_REQUIRED,
+	};
+	CK_MECHANISM hedged = { CKM_SLH_DSA, NULL, 0 };
+	CK_MECHANISM pure_det = { CKM_SLH_DSA, &det, sizeof(det) };
+	CK_MECHANISM sha256 = { CKM_HASH_SLH_DSA_SHA256, &det_noctx,
+				sizeof(det_noctx) };
+	CK_MECHANISM prehashed = { CKM_HASH_SLH_DSA, &det_hash,
+				   sizeof(det_hash) };
+	CK_MECHANISM shake = { CKM_HASH_SLH_DSA_SHAKE256, NULL, 0 };
+	CK_MECHANISM digest = { CKM_SHA256, NULL, 0 };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_SLH_DSA_PARAMETER_SET_TYPE got_ps = 0;
+	uint8_t pk[64] = { };
+	uint8_t sk[128] = { };
+	uint8_t hash[32] = { };
+	CK_ULONG hash_len = sizeof(hash);
+	uint8_t *big = NULL;
+	CK_ULONG len1 = 0;
+	CK_ULONG len2 = 0;
+	CK_ULONG len = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, slhdsa_generate(session, ps, false, &pub,
+						  &priv)))
+		return;
+
+	/* The values: the public key is the second half of the private */
+	len = sizeof(pk);
+	if (ADBG_EXPECT_CK_OK(c, get_attr(session, pub, CKA_VALUE, pk, &len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 2 * n);
+	len = sizeof(sk);
+	if (ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_VALUE, sk,
+					  &len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 4 * n))
+		ADBG_EXPECT_BUFFER(c, pk, 2 * n, sk + 2 * n, 2 * n);
+	len = sizeof(got_ps);
+	if (ADBG_EXPECT_CK_OK(c, get_attr(session, priv, CKA_PARAMETER_SET,
+					  &got_ps, &len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, got_ps, ==, ps);
+
+	/* Hedged by default: two signatures of a message differ */
+	len1 = sizeof(sig1);
+	len2 = sizeof(sig2);
+	if (!ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &hedged, priv, msg,
+					     sizeof(msg), sig1, &len1)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &hedged, priv, msg,
+					     sizeof(msg), sig2, &len2)))
+		goto out;
+	ADBG_EXPECT_TRUE(c, len1 == len2 && memcmp(sig1, sig2, len1));
+	ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &hedged, pub, msg,
+					  sizeof(msg), sig1, len1));
+
+	/* Deterministic with a context: twice the same signature */
+	len1 = sizeof(sig1);
+	len2 = sizeof(sig2);
+	if (ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg,
+					    sizeof(msg), sig1, &len1)) &&
+	    ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &pure_det, priv, msg,
+					    sizeof(msg), sig2, &len2)))
+		ADBG_EXPECT_BUFFER(c, sig1, len1, sig2, len2);
+	ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &pure_det, pub, msg,
+					  sizeof(msg), sig1, len1));
+	ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+			      mldsa_verify(session, &hedged, pub, msg,
+					   sizeof(msg), sig1, len1));
+
+	/* CKM_SLH_DSA is single part: SLH-DSA reads the message twice */
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &hedged, priv))) {
+		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
+				      C_SignUpdate(session, (CK_BYTE_PTR)msg,
+						   sizeof(msg)));
+		C_SignInit(session, NULL, priv);
+	}
+
+	/*
+	 * HashSLH-DSA with SHA-256: signed in parts by the token, the same
+	 * as signing the hash with CKM_HASH_SLH_DSA, and verified in parts
+	 */
+	len1 = sizeof(sig1);
+	len2 = sizeof(sig2);
+	if (ADBG_EXPECT_CK_OK(c, mldsa_sign_multi(session, &sha256, priv, msg,
+						  sizeof(msg), sig1, &len1)) &&
+	    ADBG_EXPECT_CK_OK(c, C_DigestInit(session, &digest)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Digest(session, (CK_BYTE_PTR)msg,
+					  sizeof(msg), hash, &hash_len)) &&
+	    ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &prehashed, priv, hash,
+					    hash_len, sig2, &len2)))
+		ADBG_EXPECT_BUFFER(c, sig1, len1, sig2, len2);
+	ADBG_EXPECT_CK_OK(c, mldsa_verify_multi(session, &sha256, pub, msg,
+						sizeof(msg), sig1, len1));
+	ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &prehashed, pub, hash,
+					  hash_len, sig1, len1));
+	ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+			      mldsa_verify(session, &prehashed, pub, hash,
+					   hash_len - 1, sig1, len1));
+
+	/* HashSLH-DSA with SHAKE256, hedged */
+	len1 = sizeof(sig1);
+	if (ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &shake, priv, msg,
+					    sizeof(msg), sig1, &len1)))
+		ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &shake, pub, msg,
+						  sizeof(msg), sig1, len1));
+
+#ifdef CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE
+	/*
+	 * The token signs pure SLH-DSA messages up to the TEE's configured
+	 * limit; longer ones need HashSLH-DSA
+	 */
+	big = calloc(1, CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE + 1);
+	if (ADBG_EXPECT_NOT_NULL(c, big)) {
+		len1 = sizeof(sig1);
+		ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+				      mldsa_sign(session, &hedged, priv, big,
+						 CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE +
+						 1, sig1, &len1));
+		len1 = sizeof(sig1);
+		if (ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &hedged, priv,
+						    big,
+						    CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE,
+						    sig1, &len1)))
+			ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &hedged, pub,
+							  big,
+							  CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE,
+							  sig1, len1));
+		len1 = sizeof(sig1);
+		ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &shake, priv, big,
+						CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE +
+						1, sig1, &len1));
+		free(big);
+	}
+#endif
+
+	/* A short buffer reports the size of the signature */
+	len1 = 16;
+	ADBG_EXPECT_CK_RESULT(c, CKR_BUFFER_TOO_SMALL,
+			      mldsa_sign(session, &hedged, priv, msg,
+					 sizeof(msg), sig1, &len1));
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, len1, ==, len2);
+	C_SignInit(session, NULL, priv);
+out:
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+static void test_slhdsa_invalid(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	static uint8_t ctxs[256];
+	static uint8_t buf[128];
+	CK_SLH_DSA_PARAMETER_SET_TYPE ps = CKP_SLH_DSA_SHA2_128F;
+	CK_SLH_DSA_PARAMETER_SET_TYPE bad_ps = 13;
+	CK_MECHANISM gen = { CKM_SLH_DSA_KEY_PAIR_GEN, NULL, 0 };
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_PARAMETER_SET, &ps, sizeof(ps) },
+	};
+	CK_SIGN_ADDITIONAL_CONTEXT params = { };
+	CK_MECHANISM mecha = { CKM_SLH_DSA, &params, sizeof(params) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj = CK_INVALID_HANDLE;
+	CK_ULONG len = 0;
+
+	/*
+	 * The parameter set: missing, unknown, or in the private key template
+	 * (PKCS#11 v3.2 table 13 footnote 4)
+	 */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 1,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &bad_ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 1, &pub, &priv));
+	pub_attrs[1].pValue = &ps;
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      C_GenerateKeyPair(session, &gen, pub_attrs, 2,
+						priv_attrs, 2, &pub, &priv));
+
+	/* Imported keys: missing or wrong sized values, no seed */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCOMPLETE,
+			      slhdsa_import(session, CKO_PUBLIC_KEY, ps, NULL,
+					    0, &obj));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID,
+			      slhdsa_import(session, CKO_PRIVATE_KEY, ps, buf,
+					    65, &obj));
+
+	/* A sensitive key keeps its value */
+	if (!ADBG_EXPECT_CK_OK(c, slhdsa_generate(session, ps, true, &pub,
+						  &priv)))
+		return;
+	len = sizeof(buf);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_SENSITIVE,
+			      get_attr(session, priv, CKA_VALUE, buf, &len));
+
+	/* Mechanism parameters */
+	params.pContext = ctxs;
+	params.ulContextLen = sizeof(ctxs);
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &mecha, priv));
+	params.ulContextLen = 0;
+	params.hedgeVariant = CKH_DETERMINISTIC_REQUIRED + 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &mecha, priv));
+
+	/* A key of another type */
+	params.hedgeVariant = CKH_HEDGE_PREFERRED;
+	mecha.mechanism = CKM_ML_DSA;
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_TYPE_INCONSISTENT,
+			      C_SignInit(session, &mecha, priv));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+static void xtest_pkcs11_test_1061(ADBG_Case_t *c)
+{
+	static const CK_SLH_DSA_PARAMETER_SET_TYPE gen_sets[] = {
+		CKP_SLH_DSA_SHAKE_128F, CKP_SLH_DSA_SHA2_192F,
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (C_GetMechanismInfo(slot, CKM_SLH_DSA, &info) ==
+	    CKR_MECHANISM_INVALID) {
+		Do_ADBG_Log("CKM_SLH_DSA not supported: skip test");
+		goto out_close_lib;
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA mechanism info");
+	test_slhdsa_mechanism_info(c, slot);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA NIST ACVP key pairs");
+	test_slhdsa_keys(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA NIST ACVP signatures");
+	test_slhdsa_vectors(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (i = 0; i < ARRAY_SIZE(gen_sets); i++) {
+		Do_ADBG_BeginSubCase(c, "SLH-DSA parameter set %lu generated "
+				     "keys", gen_sets[i]);
+		test_slhdsa_generated(c, session, gen_sets[i]);
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA invalid templates and parameters");
+	test_slhdsa_invalid(c, session);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1061, xtest_pkcs11_test_1061,
+		 "PKCS11: SLH-DSA (FIPS 205) keys and signatures");
+#endif /* CKM_SLH_DSA && CKM_ML_DSA */
