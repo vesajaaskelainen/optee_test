@@ -11676,3 +11676,566 @@ static void xtest_tee_test_4032(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4032, xtest_tee_test_4032,
 		 "Test TEE Internal API ECDSA and ECDH on Brainpool and secp256k1");
+
+#if defined(TEE_ATTR_SLHDSA_PRIVATE_KEY) && defined(TEE_ALG_MLDSA) && \
+	defined(TEE_ALG_MLKEM)
+#include <regression_4000_slhdsa_data.h>
+
+/* The longest message the TEE signs with pure SLH-DSA, if configured */
+#if __has_include(<conf.h>)
+#include <conf.h>
+#endif
+
+#define SLHDSA_MAX_SIG_SIZE	49856
+
+/*
+ * The parameter set as GP v1.4 gives it: the key size 8n, TEE_ATTR_HASH_TYPE
+ * and TEE_ATTR_OPTIMIZATION (FIPS 205 table 2 order: SHA2 and SHAKE
+ * alternate, then s and f, then n).
+ */
+static uint32_t slhdsa_key_size(uint32_t ps)
+{
+	return 128 + 64 * ((ps - 1) / 4);
+}
+
+static void slhdsa_add_ps(size_t *n, TEE_Attribute *attrs, uint32_t ps)
+{
+	xtest_add_attr_value(n, attrs, TEE_ATTR_HASH_TYPE,
+			     (ps - 1) & 1 ? TEE_ALG_SHAKE256 : TEE_ALG_SHA256,
+			     0);
+	xtest_add_attr_value(n, attrs, TEE_ATTR_OPTIMIZATION,
+			     (ps - 1) & 2 ? TEE_ATTR_SLHDSA_FAST :
+					    TEE_ATTR_SLHDSA_SMALL, 0);
+}
+
+/*
+ * Import an SLH-DSA key: a key pair from its private key, with the public
+ * key halves too if pk is given, or a public key if sk is NULL.
+ */
+static TEEC_Result slhdsa_import(ADBG_Case_t *c, TEEC_Session *s,
+				 uint32_t ps, const uint8_t *sk, size_t sk_len,
+				 const uint8_t *pk, size_t pk_len,
+				 TEE_ObjectHandle *key)
+{
+	TEE_Attribute attrs[5] = { };
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	size_t n = 0;
+
+	res = ta_crypt_cmd_allocate_transient_object(c, s,
+			sk ? TEE_TYPE_SLHDSA_KEYPAIR :
+			     TEE_TYPE_SLHDSA_PUBLIC_KEY,
+			slhdsa_key_size(ps), key);
+	if (res)
+		return res;
+	slhdsa_add_ps(&n, attrs, ps);
+	if (sk)
+		xtest_add_attr(&n, attrs, TEE_ATTR_SLHDSA_PRIVATE_KEY, sk,
+			       sk_len);
+	if (pk) {
+		xtest_add_attr(&n, attrs, TEE_ATTR_SLHDSA_PUBLIC_SEED, pk,
+			       pk_len / 2);
+		xtest_add_attr(&n, attrs, TEE_ATTR_SLHDSA_ROOT,
+			       pk + pk_len / 2, pk_len / 2);
+	}
+	res = ta_crypt_cmd_populate_transient_object(c, s, *key, attrs, n);
+	if (res) {
+		ta_crypt_cmd_free_transient_object(c, s, *key);
+		*key = TEE_HANDLE_NULL;
+	}
+	return res;
+}
+
+static TEEC_Result slhdsa_operate(ADBG_Case_t *c, TEEC_Session *s,
+				  uint32_t mode, uint32_t ps,
+				  TEE_ObjectHandle key,
+				  const TEE_Attribute *params,
+				  size_t num_params, const void *msg,
+				  size_t msg_len, void *sig, size_t *sig_len)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	res = ta_crypt_cmd_allocate_operation(c, s, &op, TEE_ALG_SLHDSA, mode,
+					      slhdsa_key_size(ps));
+	if (res)
+		return res;
+	res = ta_crypt_cmd_set_operation_key(c, s, op, key);
+	if (!res) {
+		if (mode == TEE_MODE_SIGN)
+			res = ta_crypt_cmd_asymmetric_sign(c, s, op, params,
+							   num_params, msg,
+							   msg_len, sig,
+							   sig_len);
+		else
+			res = ta_crypt_cmd_asymmetric_verify(c, s, op, params,
+							     num_params, msg,
+							     msg_len, sig,
+							     *sig_len);
+	}
+	ta_crypt_cmd_free_operation(c, s, op);
+	return res;
+}
+
+static size_t slhdsa_vector_params(const struct xtest_slhdsa_sig_vector *v,
+				   TEE_Attribute *params)
+{
+	size_t n = 0;
+
+	if (v->ctx)
+		xtest_add_attr(&n, params, TEE_ATTR_MLDSA_CTX, v->ctx,
+			       v->ctx_len);
+	if (v->prehash)
+		xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_PREHASH,
+				     v->prehash, 0);
+	xtest_add_attr_value(&n, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	return n;
+}
+
+static void slhdsa_check_pk(ADBG_Case_t *c, TEEC_Session *s,
+			    TEE_ObjectHandle key, const uint8_t *pk,
+			    size_t pk_len)
+{
+	uint8_t buf[32] = { };
+	size_t len = sizeof(buf);
+
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_SLHDSA_PUBLIC_SEED, buf, &len)))
+		ADBG_EXPECT_BUFFER(c, pk, pk_len / 2, buf, len);
+	len = sizeof(buf);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_SLHDSA_ROOT, buf, &len)))
+		ADBG_EXPECT_BUFFER(c, pk + pk_len / 2, pk_len / 2, buf, len);
+}
+
+/* NIST ACVP key pairs: the public key halves follow the private key */
+static void xtest_tee_test_4033_keys(ADBG_Case_t *c, TEEC_Session *s)
+{
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	uint8_t bad[128] = { };
+	uint32_t a = 0;
+	uint32_t b = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(slhdsa_keygen_vectors); n++) {
+		const struct xtest_slhdsa_keygen_vector *v =
+			slhdsa_keygen_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "SLH-DSA parameter set %u key pair",
+				     v->ps);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0,
+				      &key)))
+			goto next;
+		slhdsa_check_pk(c, s, key, v->pk, v->pk_len);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_value_attribute(c, s, key,
+				TEE_ATTR_HASH_TYPE, &a, &b)))
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==,
+				(v->ps - 1) & 1 ? TEE_ALG_SHAKE256 :
+						  TEE_ALG_SHA256);
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_value_attribute(c, s, key,
+				TEE_ATTR_OPTIMIZATION, &a, &b)))
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==,
+				(v->ps - 1) & 2 ? TEE_ATTR_SLHDSA_FAST :
+						  TEE_ATTR_SLHDSA_SMALL);
+		ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+
+		/* With matching public key halves */
+		if (ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_import(c, s, v->ps, v->sk, v->sk_len, v->pk,
+				      v->pk_len, &key)))
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+
+		/* A root that is not the one of SK.seed and PK.seed */
+		memcpy(bad, v->sk, v->sk_len);
+		bad[v->sk_len - 1] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_BAD_PARAMETERS,
+			slhdsa_import(c, s, v->ps, bad, v->sk_len, NULL, 0,
+				      &key));
+		/* A public key that is not the one in the private key */
+		memcpy(bad, v->pk, v->pk_len);
+		bad[0] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_BAD_PARAMETERS,
+			slhdsa_import(c, s, v->ps, v->sk, v->sk_len, bad,
+				      v->pk_len, &key));
+next:
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/* NIST ACVP signatures: deterministic signing, verification */
+static void xtest_tee_test_4033_vectors(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static uint8_t sig[SLHDSA_MAX_SIG_SIZE];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[3] = { };
+	size_t num_params = 0;
+	size_t len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(slhdsa_sig_vectors); n++) {
+		const struct xtest_slhdsa_sig_vector *v =
+			slhdsa_sig_vectors + n;
+
+		Do_ADBG_BeginSubCase(c, "SLH-DSA parameter set %u %s%s, "
+				     "vector %zu", v->ps,
+				     v->prehash ? "HashSLH-DSA " : "",
+				     v->sign ? "signature" :
+				     v->valid ? "verification" : "invalid", n);
+		num_params = slhdsa_vector_params(v, params);
+
+		if (!v->sign) {
+			if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+				slhdsa_import(c, s, v->ps, NULL, 0, v->pk,
+					      v->pk_len, &key)))
+				goto next;
+			len = v->sig_len;
+			ADBG_EXPECT_TEEC_RESULT(c,
+				v->valid ? TEEC_SUCCESS :
+					   TEE_ERROR_SIGNATURE_INVALID,
+				slhdsa_operate(c, s, TEE_MODE_VERIFY, v->ps,
+					       key, params, num_params,
+					       v->msg, v->msg_len,
+					       (void *)v->sig, &len));
+			goto next;
+		}
+
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0,
+				      &key)))
+			goto next;
+		len = sizeof(sig);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key,
+				       params, num_params, v->msg,
+				       v->msg_len, sig, &len)))
+			goto next;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, v->sig_len);
+		sha256_matches(c, s, sig, len, v->sig_sha256,
+			       v->sig_sha256_len);
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, v->ps, key,
+				       params, num_params, v->msg,
+				       v->msg_len, sig, &len));
+next:
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/* Generated keys, the public key copied out, hedged signatures */
+static void xtest_tee_test_4033_generated(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint32_t ps_list[] = {
+		SLHDSA_SHA2_128F, SLHDSA_SHAKE_192F, SLHDSA_SHA2_256F,
+	};
+	static const uint8_t ctx[] = "xtest SLH-DSA context";
+	static uint8_t msg[] = "xtest SLH-DSA message";
+	static uint8_t sig1[SLHDSA_MAX_SIG_SIZE];
+	static uint8_t sig2[SLHDSA_MAX_SIG_SIZE];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_ObjectHandle pub = TEE_HANDLE_NULL;
+	TEE_Attribute params[1] = { };
+	TEE_Attribute gen[2] = { };
+	size_t num_params = 0;
+	size_t num_gen = 0;
+	uint32_t ps = 0;
+	size_t len1 = 0;
+	size_t len2 = 0;
+	size_t n = 0;
+
+	xtest_add_attr(&num_params, params, TEE_ATTR_MLDSA_CTX, ctx,
+		       sizeof(ctx));
+
+	for (n = 0; n < ARRAY_SIZE(ps_list); n++) {
+		ps = ps_list[n];
+		Do_ADBG_BeginSubCase(c, "SLH-DSA parameter set %u generated "
+				     "key", ps);
+		num_gen = 0;
+		slhdsa_add_ps(&num_gen, gen, ps);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_SLHDSA_KEYPAIR, slhdsa_key_size(ps),
+				&key)))
+			goto next;
+		/* GP v1.4 asks for keySize 0, the object table for 8n */
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_generate_key(c, s, key,
+						  n ? slhdsa_key_size(ps) : 0,
+						  gen, num_gen)))
+			goto next;
+
+		/* Hedged by default: two signatures of a message differ */
+		len1 = sizeof(sig1);
+		len2 = sizeof(sig2);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_SIGN, ps, key, params,
+				       num_params, msg, sizeof(msg), sig1,
+				       &len1)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_SIGN, ps, key, params,
+				       num_params, msg, sizeof(msg), sig2,
+				       &len2)))
+			goto next;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len1, ==, len2);
+		ADBG_EXPECT_TRUE(c, memcmp(sig1, sig2, len1) != 0);
+
+		/* Verified with the public key copied out of the key pair */
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_transient_object(c, s,
+				TEE_TYPE_SLHDSA_PUBLIC_KEY,
+				slhdsa_key_size(ps), &pub)) ||
+		    !ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_copy_object_attributes(c, s, pub, key)))
+			goto next;
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, ps, pub, params,
+				       num_params, msg, sizeof(msg), sig1,
+				       &len1));
+		/* A different context string, message or signature fails */
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, ps, pub, NULL,
+				       0, msg, sizeof(msg), sig1, &len1));
+		msg[0] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, ps, pub, params,
+				       num_params, msg, sizeof(msg), sig1,
+				       &len1));
+		msg[0] ^= 1;
+		sig1[len1 / 2] ^= 1;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, ps, pub, params,
+				       num_params, msg, sizeof(msg), sig1,
+				       &len1));
+		len1--;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_SIGNATURE_INVALID,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, ps, pub, params,
+				       num_params, msg, sizeof(msg), sig2,
+				       &len1));
+
+		/* Too small a signature buffer reports the size needed */
+		len1 = 16;
+		ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_SHORT_BUFFER,
+			slhdsa_operate(c, s, TEE_MODE_SIGN, ps, key, params,
+				       num_params, msg, sizeof(msg), sig1,
+				       &len1));
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len1, ==, len2);
+next:
+		if (pub != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, pub);
+		if (key != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_transient_object(c, s, key);
+		pub = TEE_HANDLE_NULL;
+		key = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+/*
+ * GP v1.4 flags TEE_ATTR_SLHDSA_ROOT protected, but it is half of the
+ * public key: a non-extractable key hands out both public halves, and
+ * not its private key.
+ */
+static void xtest_tee_test_4033_protection(ADBG_Case_t *c, TEEC_Session *s)
+{
+	const struct xtest_slhdsa_keygen_vector *v = slhdsa_keygen_vectors + 2;
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	uint8_t buf[64] = { };
+	size_t len = sizeof(buf);
+	uint32_t ret_orig = 0;
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA private key protection");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0, &key)))
+		goto out;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_buffer_attribute(c, s, key,
+			TEE_ATTR_SLHDSA_PRIVATE_KEY, buf, &len)))
+		ADBG_EXPECT_BUFFER(c, v->sk, v->sk_len, buf, len);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_restrict_object_usage(c, s, key,
+						   TEE_USAGE_SIGN)))
+		goto out;
+	slhdsa_check_pk(c, s, key, v->pk, v->pk_len);
+	/* The TA panics on the refused attribute */
+	op.params[0].value.a = (uint32_t)(uintptr_t)key;
+	op.params[0].value.b = TEE_ATTR_SLHDSA_PRIVATE_KEY;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = sizeof(buf);
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_OUTPUT, TEEC_NONE,
+					 TEEC_NONE);
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_TARGET_DEAD,
+		TEEC_InvokeCommand(s, TA_CRYPT_CMD_GET_OBJECT_BUFFER_ATTRIBUTE,
+				   &op, &ret_orig));
+	ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE, ret_orig);
+	key = TEE_HANDLE_NULL;
+	TEEC_CloseSession(s);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(s, &crypt_user_ta_uuid, NULL,
+					&ret_orig));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* A key pair stored and read back signs as before */
+static void xtest_tee_test_4033_persistent(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t msg[] = "xtest SLH-DSA persistent key";
+	static uint8_t sig1[SLHDSA_MAX_SIG_SIZE];
+	static uint8_t sig2[SLHDSA_MAX_SIG_SIZE];
+	const struct xtest_slhdsa_keygen_vector *v = slhdsa_keygen_vectors + 3;
+	const char *id = "xtest_4033_slhdsa";
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	bool stored = false;
+	TEE_Attribute params[1] = { };
+	size_t num_params = 0;
+	size_t len1 = sizeof(sig1);
+	size_t len2 = sizeof(sig2);
+	uint32_t a = 0;
+	uint32_t b = 0;
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA persistent key");
+	xtest_add_attr_value(&num_params, params, TEE_ATTR_MLDSA_HEDGE,
+			     TEE_MLDSA_HEDGE_DETERMINISTIC_REQUIRED, 0);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, sizeof(msg), sig1, &len1)) ||
+	    !persist_and_reopen(c, s, &key, id, &stored))
+		goto out;
+
+	slhdsa_check_pk(c, s, key, v->pk, v->pk_len);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_value_attribute(c, s, key,
+			TEE_ATTR_HASH_TYPE, &a, &b)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==, TEE_ALG_SHAKE256);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_value_attribute(c, s, key,
+			TEE_ATTR_OPTIMIZATION, &a, &b)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, a, ==, TEE_ATTR_SLHDSA_FAST);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, sizeof(msg), sig2, &len2)))
+		ADBG_EXPECT_BUFFER(c, sig1, len1, sig2, len2);
+out:
+	drop_key(c, s, key, stored, id);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/*
+ * Parameters the core refuses for SLH-DSA. With Panics masked the refusal
+ * is TEE_PANIC_BAD_PARAMETERS and the TA goes on.
+ */
+static void xtest_tee_test_4033_refused(ADBG_Case_t *c, TEEC_Session *s)
+{
+	const struct xtest_slhdsa_keygen_vector *v = slhdsa_keygen_vectors + 2;
+	static uint8_t sig[SLHDSA_MAX_SIG_SIZE];
+	static const uint8_t ctx[256] = { };
+	static const uint8_t msg[64] = { };
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute params[2] = { };
+	size_t num_params = 0;
+	uint8_t *big = NULL;
+	bool state = false;
+	size_t len = 0;
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA refused parameters");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 1,
+								  &state)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_import(c, s, v->ps, v->sk, v->sk_len, NULL, 0, &key)))
+		goto out;
+
+	/* External mu is ML-DSA only */
+	num_params = 0;
+	xtest_add_attr_value(&num_params, params, TEE_ATTR_MLDSA_EXTERNAL_MU,
+			     1, 0);
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, 64, sig, &len));
+	/* A context of 256 bytes */
+	num_params = 0;
+	xtest_add_attr(&num_params, params, TEE_ATTR_MLDSA_CTX, ctx,
+		       sizeof(ctx));
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, 64, sig, &len));
+	/* A digest of the wrong length for the pre-hash */
+	num_params = 0;
+	xtest_add_attr_value(&num_params, params, TEE_ATTR_MLDSA_PREHASH,
+			     TEE_ALG_SHA256, 0);
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, 31, sig, &len));
+	/* The TA is still there: the digest itself is signed */
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, params,
+			       num_params, msg, 32, sig, &len));
+#ifdef CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE
+	/* A message longer than the configured limit, and one as long */
+	big = calloc(1, CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE + 1);
+	if (!ADBG_EXPECT_NOT_NULL(c, big))
+		goto out;
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_PARAMETERS,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, NULL, 0, big,
+			       CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE + 1, sig, &len));
+	len = sizeof(sig);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, v->ps, key, NULL, 0, big,
+			       CFG_CRYPTO_SLHDSA_MAX_MSG_SIZE, sig, &len));
+#endif
+out:
+	free(big);
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4033(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_SLHDSA,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("SLH-DSA not supported: skip subcase");
+		goto out;
+	}
+
+	xtest_tee_test_4033_keys(c, &session);
+	xtest_tee_test_4033_vectors(c, &session);
+	xtest_tee_test_4033_generated(c, &session);
+	xtest_tee_test_4033_protection(c, &session);
+	xtest_tee_test_4033_persistent(c, &session);
+	xtest_tee_test_4033_refused(c, &session);
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4033, xtest_tee_test_4033,
+		 "Test TEE Internal API SLH-DSA (FIPS 205)");
+#endif /* TEE_ATTR_SLHDSA_PRIVATE_KEY && TEE_ALG_MLDSA && TEE_ALG_MLKEM */

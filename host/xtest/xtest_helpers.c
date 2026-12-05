@@ -140,7 +140,8 @@ struct tee_attr_packed {
 
 /*
  * GP TEE Internal Core API v1.4 assigns the ML-DSA and ML-KEM key attributes
- * IDs that have TEE_ATTR_BIT_VALUE set although they hold binary data.
+ * and the SLH-DSA public seed IDs that have TEE_ATTR_BIT_VALUE set although
+ * they hold binary data.
  */
 bool xtest_attr_is_value(uint32_t attr_id)
 {
@@ -151,6 +152,10 @@ bool xtest_attr_is_value(uint32_t attr_id)
 	case TEE_ATTR_MLKEM_PUBLIC_VALUE:
 	case TEE_ATTR_MLKEM_PRIVATE_VALUE:
 	case TEE_ATTR_MLKEM_SEED:
+		return false;
+#endif
+#ifdef TEE_ATTR_SLHDSA_PUBLIC_SEED
+	case TEE_ATTR_SLHDSA_PUBLIC_SEED:
 		return false;
 #endif
 	default:
