@@ -6034,6 +6034,21 @@ static bool check_mechanism_key_sizes(ADBG_Case_t *c, CK_SLOT_ID slot,
 	       ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, max);
 }
 
+/* The field size of EdDSA is 255 bits, Ed25519, to 448 with Ed448 */
+static bool check_eddsa_key_sizes(ADBG_Case_t *c, CK_SLOT_ID slot,
+				  CK_MECHANISM_TYPE type)
+{
+	CK_MECHANISM_INFO info = { };
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	rv = C_GetMechanismInfo(slot, type, &info);
+
+	return ADBG_EXPECT_CK_OK(c, rv) &&
+	       ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 255) &&
+	       ADBG_EXPECT_TRUE(c, info.ulMaxKeySize == 255 ||
+				   info.ulMaxKeySize == 448);
+}
+
 static void xtest_pkcs11_test_1019(ADBG_Case_t *c)
 {
 	CK_RV rv = CKR_GENERAL_ERROR;
@@ -8663,10 +8678,9 @@ static void xtest_pkcs11_test_1025(ADBG_Case_t *c)
 	if (!ADBG_EXPECT_CK_OK(c, rv))
 		return;
 
-	/* Ed25519 only: field size 255 bits (448 would be Ed448) */
-	if (!check_mechanism_key_sizes(c, slot, CKM_EC_EDWARDS_KEY_PAIR_GEN,
-				       255, 255) ||
-	    !check_mechanism_key_sizes(c, slot, CKM_EDDSA, 255, 255))
+	/* Field size 255 bits for Ed25519, 448 with Ed448 (test 1058) */
+	if (!check_eddsa_key_sizes(c, slot, CKM_EC_EDWARDS_KEY_PAIR_GEN) ||
+	    !check_eddsa_key_sizes(c, slot, CKM_EDDSA))
 		goto err_close_lib;
 
 	rv = C_OpenSession(slot,
@@ -16658,7 +16672,9 @@ static void xtest_pkcs11_test_1048(ADBG_Case_t *c)
 		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==,
 					     CKF_GENERATE_KEY_PAIR);
 		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 255);
-		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 255);
+		/* 448 with X448, test 1057 */
+		ADBG_EXPECT_TRUE(c, info.ulMaxKeySize == 255 ||
+				    info.ulMaxKeySize == 448);
 	}
 
 	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
@@ -18336,3 +18352,477 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1054, xtest_pkcs11_test_1054,
 		 "PKCS11: no sensitive value through search or unwrap");
+
+/*
+ * curve448 of PKCS#11 v3.2 section 6.3: X448 (CKK_EC_MONTGOMERY) and
+ * Ed448 (CKK_EC_EDWARDS), with the RFC 7748 and RFC 8032 vectors of
+ * regression_4000_data.h. CKA_EC_PARAMS names a curve by the printable
+ * string of RFC 7748 / RFC 8032 or by the object identifier of RFC 8410.
+ */
+static uint8_t cktest_curve448_name[] = {
+	0x13, 0x08, 'c', 'u', 'r', 'v', 'e', '4', '4', '8',
+};
+
+static uint8_t cktest_x448_oid[] = { 0x06, 0x03, 0x2b, 0x65, 0x6f };
+
+static uint8_t cktest_edwards448_name[] = {
+	0x13, 0x0a, 'e', 'd', 'w', 'a', 'r', 'd', 's', '4', '4', '8',
+};
+
+static uint8_t cktest_ed448_oid[] = { 0x06, 0x03, 0x2b, 0x65, 0x71 };
+
+static uint8_t cktest_ed25519_oid[] = { 0x06, 0x03, 0x2b, 0x65, 0x70 };
+
+#define CKTEST_X448_SIZE	56
+#define CKTEST_ED448_KEY_SIZE	57
+#define CKTEST_ED448_SIG_SIZE	114
+
+/* Whether the token offers curve448 for @mech: a largest field of 448 */
+static bool cktest_curve448_offered(ADBG_Case_t *c, CK_SLOT_ID slot,
+				    CK_MECHANISM_TYPE mech)
+{
+	CK_MECHANISM_INFO info = { };
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, mech, &info)))
+		return false;
+
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 255);
+	if (info.ulMaxKeySize != 448) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 255);
+		Do_ADBG_Log("curve448 not supported: skip test");
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * Derive the 56-byte X448 secret of @key and @peer: expect @expected_rv,
+ * and on success return the secret in @secret, of CKTEST_X448_SIZE bytes.
+ */
+static bool cktest_x448_derive(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       CK_OBJECT_HANDLE key, const uint8_t *peer,
+			       size_t peer_len, CK_RV expected_rv,
+			       uint8_t *secret)
+{
+	CK_OBJECT_CLASS secret_class = CKO_SECRET_KEY;
+	CK_KEY_TYPE secret_type = CKK_GENERIC_SECRET;
+	CK_ULONG secret_len = CKTEST_X448_SIZE;
+	CK_ATTRIBUTE tmpl[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &secret_type, sizeof(secret_type) },
+		{ CKA_VALUE_LEN, &secret_len, sizeof(secret_len) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ECDH1_DERIVE_PARAMS params = { };
+	CK_MECHANISM mech = { CKM_ECDH1_DERIVE, &params, sizeof(params) };
+	CK_OBJECT_HANDLE derived = CK_INVALID_HANDLE;
+	CK_ATTRIBUTE get = { CKA_VALUE, secret, CKTEST_X448_SIZE };
+	bool ret = false;
+
+	params.kdf = CKD_NULL;
+	params.pPublicData = (CK_BYTE_PTR)peer;
+	params.ulPublicDataLen = peer_len;
+
+	if (!ADBG_EXPECT_CK_RESULT(c, expected_rv,
+				   C_DeriveKey(session, &mech, key, tmpl,
+					       ARRAY_SIZE(tmpl), &derived)))
+		return false;
+	if (expected_rv != CKR_OK)
+		return true;
+
+	ret = ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, derived, &get,
+						       1)) &&
+	      ADBG_EXPECT_COMPARE_UNSIGNED(c, get.ulValueLen, ==,
+					   CKTEST_X448_SIZE);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, derived));
+
+	return ret;
+}
+
+static void xtest_pkcs11_test_1057(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	CK_MECHANISM gen = { CKM_EC_MONTGOMERY_KEY_PAIR_GEN, NULL, 0 };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_EC_PARAMS, cktest_x448_oid, sizeof(cktest_x448_oid) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	uint8_t point[CKTEST_X448_SIZE + 1] = { };
+	CK_ATTRIBUTE get_point = { CKA_EC_POINT, point, sizeof(point) };
+	CK_OBJECT_HANDLE alice = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE bob = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	uint8_t secret1[CKTEST_X448_SIZE] = { };
+	uint8_t secret2[CKTEST_X448_SIZE] = { };
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!cktest_curve448_offered(c, slot, CKM_EC_MONTGOMERY_KEY_PAIR_GEN))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "X448 of RFC 7748 section 6.2");
+
+	/* Alice's key by the name of the curve, Bob's by its identifier */
+	if (!ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				cktest_curve448_name,
+				sizeof(cktest_curve448_name),
+				(uint8_t *)x448_rfc_7748_6_2_alice_private,
+				CKTEST_X448_SIZE, &alice)) ||
+	    !ADBG_EXPECT_CK_OK(c, cktest_x25519_import(session,
+				cktest_x448_oid, sizeof(cktest_x448_oid),
+				(uint8_t *)x448_rfc_7748_6_2_bob_private,
+				CKTEST_X448_SIZE, &bob)))
+		goto out_sub;
+
+	if (cktest_x448_derive(c, session, alice, x448_rfc_7748_6_2_alice_peer,
+			       CKTEST_X448_SIZE, CKR_OK, secret1))
+		ADBG_EXPECT_BUFFER(c, x448_rfc_7748_6_2_alice_secret,
+				   CKTEST_X448_SIZE, secret1,
+				   CKTEST_X448_SIZE);
+	if (cktest_x448_derive(c, session, bob, x448_rfc_7748_6_2_bob_peer,
+			       CKTEST_X448_SIZE, CKR_OK, secret2))
+		ADBG_EXPECT_BUFFER(c, x448_rfc_7748_6_2_bob_secret,
+				   CKTEST_X448_SIZE, secret2,
+				   CKTEST_X448_SIZE);
+
+	/* A public value of the size of X25519 is not one of X448 */
+	cktest_x448_derive(c, session, alice, x448_rfc_7748_6_2_alice_peer,
+			   32, CKR_MECHANISM_PARAM_INVALID, NULL);
+
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Generated X448 key pair");
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen, pub_tmpl,
+						    ARRAY_SIZE(pub_tmpl),
+						    priv_tmpl,
+						    ARRAY_SIZE(priv_tmpl),
+						    &pub, &priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, pub,
+						      &get_point, 1)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, get_point.ulValueLen, ==,
+					  CKTEST_X448_SIZE))
+		goto out_sub;
+
+	/* The generated key and Alice's agree on a secret */
+	if (cktest_x448_derive(c, session, alice, point, CKTEST_X448_SIZE,
+			       CKR_OK, secret1) &&
+	    cktest_x448_derive(c, session, priv,
+			       x448_rfc_7748_6_2_alice_public,
+			       CKTEST_X448_SIZE, CKR_OK, secret2))
+		ADBG_EXPECT_BUFFER(c, secret1, CKTEST_X448_SIZE, secret2,
+				   CKTEST_X448_SIZE);
+out_sub:
+	Do_ADBG_EndSubCase(c, NULL);
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	if (bob != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, bob));
+	if (alice != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, alice));
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1057, xtest_pkcs11_test_1057,
+		 "PKCS11: X448 key pairs and ECDH");
+
+struct cktest_ed448_vect {
+	const uint8_t *private;
+	const uint8_t *public;
+	const uint8_t *msg;
+	size_t msg_len;
+	const uint8_t *context;
+	size_t context_len;
+	CK_BBOOL prehash;
+	const uint8_t *sig;
+};
+
+static const struct cktest_ed448_vect cktest_ed448_vects[] = {
+	{
+		.private = ed448_rfc_8032_7_4_1_private,
+		.public = ed448_rfc_8032_7_4_1_public,
+		.msg = ed448_rfc_8032_7_4_1_msg,
+		.msg_len = 0,
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_1_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_2_private,
+		.public = ed448_rfc_8032_7_4_2_public,
+		.msg = ed448_rfc_8032_7_4_2_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_2_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_2_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_3_private,
+		.public = ed448_rfc_8032_7_4_3_public,
+		.msg = ed448_rfc_8032_7_4_3_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_3_msg),
+		.context = ed448_rfc_8032_7_4_3_context,
+		.context_len = sizeof(ed448_rfc_8032_7_4_3_context),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_3_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_4_private,
+		.public = ed448_rfc_8032_7_4_4_public,
+		.msg = ed448_rfc_8032_7_4_4_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_4_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_4_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_5_private,
+		.public = ed448_rfc_8032_7_4_5_public,
+		.msg = ed448_rfc_8032_7_4_5_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_5_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_5_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_6_private,
+		.public = ed448_rfc_8032_7_4_6_public,
+		.msg = ed448_rfc_8032_7_4_6_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_6_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_6_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_7_private,
+		.public = ed448_rfc_8032_7_4_7_public,
+		.msg = ed448_rfc_8032_7_4_7_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_7_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_7_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_8_private,
+		.public = ed448_rfc_8032_7_4_8_public,
+		.msg = ed448_rfc_8032_7_4_8_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_8_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_8_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_4_9_private,
+		.public = ed448_rfc_8032_7_4_9_public,
+		.msg = ed448_rfc_8032_7_4_9_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_4_9_msg),
+		.prehash = CK_FALSE,
+		.sig = ed448_rfc_8032_7_4_9_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_5_1_private,
+		.public = ed448_rfc_8032_7_5_1_public,
+		.msg = ed448_rfc_8032_7_5_1_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_5_1_msg),
+		.prehash = CK_TRUE,
+		.sig = ed448_rfc_8032_7_5_1_sig,
+	},
+	{
+		.private = ed448_rfc_8032_7_5_2_private,
+		.public = ed448_rfc_8032_7_5_2_public,
+		.msg = ed448_rfc_8032_7_5_2_msg,
+		.msg_len = sizeof(ed448_rfc_8032_7_5_2_msg),
+		.context = ed448_rfc_8032_7_5_2_context,
+		.context_len = sizeof(ed448_rfc_8032_7_5_2_context),
+		.prehash = CK_TRUE,
+		.sig = ed448_rfc_8032_7_5_2_sig,
+	},
+};
+
+/* Import an Ed448 key pair named by @params, the TA way: the private key
+ * also holds the public value in CKA_EC_POINT
+ */
+static bool cktest_ed448_import(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				const struct cktest_ed448_vect *v,
+				uint8_t *params, size_t params_len,
+				CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv)
+{
+	CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+	CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+	CK_KEY_TYPE key_type = CKK_EC_EDWARDS;
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_CLASS, &pub_class, sizeof(pub_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, params, params_len },
+		{ CKA_EC_POINT, (CK_VOID_PTR)v->public, CKTEST_ED448_KEY_SIZE },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, params, params_len },
+		{ CKA_VALUE, (CK_VOID_PTR)v->private, CKTEST_ED448_KEY_SIZE },
+		{ CKA_EC_POINT, (CK_VOID_PTR)v->public, CKTEST_ED448_KEY_SIZE },
+	};
+
+	return ADBG_EXPECT_CK_OK(c, C_CreateObject(session, pub_tmpl,
+						   ARRAY_SIZE(pub_tmpl), pub)) &&
+	       ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_tmpl,
+						   ARRAY_SIZE(priv_tmpl),
+						   priv));
+}
+
+/* Sign @msg with @priv, verify with @pub; compare with @expected if set */
+static bool cktest_eddsa_sign_verify(ADBG_Case_t *c,
+				     CK_SESSION_HANDLE session,
+				     CK_MECHANISM *mech, CK_OBJECT_HANDLE pub,
+				     CK_OBJECT_HANDLE priv, const uint8_t *msg,
+				     size_t msg_len, size_t sig_size,
+				     const uint8_t *expected)
+{
+	uint8_t sig[CKTEST_ED448_SIG_SIZE] = { };
+	CK_ULONG sig_len = sizeof(sig);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_SignInit(session, mech, priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)msg, msg_len,
+					 sig, &sig_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, sig_size))
+		return false;
+
+	if (expected && !ADBG_EXPECT_BUFFER(c, expected, sig_size, sig,
+					    sig_len))
+		return false;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, mech, pub)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_Verify(session, (CK_BYTE_PTR)msg,
+					   msg_len, sig, sig_len)))
+		return false;
+
+	/* A changed signature does not verify */
+	sig[sig_len - 2] ^= 0x01;
+	return ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, mech, pub)) &&
+	       ADBG_EXPECT_CK_RESULT(c, CKR_SIGNATURE_INVALID,
+				     C_Verify(session, (CK_BYTE_PTR)msg,
+					      msg_len, sig, sig_len));
+}
+
+/* Generate a key pair named by @params and sign and verify with it */
+static void cktest_eddsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				   uint8_t *params, size_t params_len,
+				   size_t sig_size)
+{
+	CK_MECHANISM gen = { CKM_EC_EDWARDS_KEY_PAIR_GEN, NULL, 0 };
+	CK_MECHANISM pure = { CKM_EDDSA, NULL, 0 };
+	CK_EDDSA_PARAMS ph_params = { };
+	CK_MECHANISM ph = { CKM_EDDSA, &ph_params, sizeof(ph_params) };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_EC_PARAMS, params, params_len },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	static const uint8_t msg[] = { 'p', 'k', 'c', 's', '1', '1' };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen, pub_tmpl,
+						    ARRAY_SIZE(pub_tmpl),
+						    priv_tmpl,
+						    ARRAY_SIZE(priv_tmpl),
+						    &pub, &priv)))
+		return;
+
+	/* Without a parameter: pure EdDSA */
+	cktest_eddsa_sign_verify(c, session, &pure, pub, priv, msg,
+				 sizeof(msg), sig_size, NULL);
+
+	/* A curve of RFC 8410 is pure EdDSA only (PKCS#11 3.2 6.3.14) */
+	ph_params.phFlag = CK_TRUE;
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_SignInit(session, &ph, priv));
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+}
+
+static void xtest_pkcs11_test_1058(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	CK_EDDSA_PARAMS params = { };
+	CK_MECHANISM mech = { CKM_EDDSA, &params, sizeof(params) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!cktest_curve448_offered(c, slot, CKM_EC_EDWARDS_KEY_PAIR_GEN) ||
+	    !cktest_curve448_offered(c, slot, CKM_EDDSA))
+		goto out_close_lib;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot,
+						CKF_SERIAL_SESSION |
+						CKF_RW_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(cktest_ed448_vects); n++) {
+		const struct cktest_ed448_vect *v = cktest_ed448_vects + n;
+		bool ok = false;
+
+		Do_ADBG_BeginSubCase(c, "Ed448 of RFC 8032, vector %zu", n);
+
+		params.phFlag = v->prehash;
+		params.pContextData = (CK_BYTE_PTR)v->context;
+		params.ulContextDataLen = v->context_len;
+
+		if (cktest_ed448_import(c, session, v, cktest_edwards448_name,
+					sizeof(cktest_edwards448_name), &pub,
+					&priv))
+			ok = cktest_eddsa_sign_verify(c, session, &mech, pub,
+						      priv, v->msg, v->msg_len,
+						      CKTEST_ED448_SIG_SIZE,
+						      v->sig);
+
+		if (priv != CK_INVALID_HANDLE)
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+		if (pub != CK_INVALID_HANDLE)
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+		priv = CK_INVALID_HANDLE;
+		pub = CK_INVALID_HANDLE;
+
+		Do_ADBG_EndSubCase(c, NULL);
+		if (!ok)
+			goto out;
+	}
+
+	Do_ADBG_BeginSubCase(c, "Generated id-Ed448 key pair");
+	cktest_eddsa_generated(c, session, cktest_ed448_oid,
+			       sizeof(cktest_ed448_oid), CKTEST_ED448_SIG_SIZE);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Generated id-Ed25519 key pair");
+	cktest_eddsa_generated(c, session, cktest_ed25519_oid,
+			       sizeof(cktest_ed25519_oid), 64);
+	Do_ADBG_EndSubCase(c, NULL);
+out:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1058, xtest_pkcs11_test_1058,
+		 "PKCS11: Ed448 and EdDSA curves of RFC 8410");
