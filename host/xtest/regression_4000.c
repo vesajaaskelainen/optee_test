@@ -11274,3 +11274,176 @@ out:
 }
 ADBG_CASE_DEFINE(regression, 4030, xtest_tee_test_4030,
 		 "Test TEE Internal API X448 key derivation");
+
+struct ecdsa_any_case {
+	const char *name;
+	uint32_t algo;
+	uint32_t curve;
+	uint32_t key_size;
+	const uint8_t *private;
+	const uint8_t *public_x;
+	const uint8_t *public_y;
+	size_t size;
+	const uint8_t *digest;
+	size_t digest_len;
+	const uint8_t *sig;
+};
+
+static const struct ecdsa_any_case ecdsa_any_cases[] = {
+	{
+		.name = "ECDSA SHA-384 on P-256",
+		.algo = TEE_ALG_ECDSA_SHA384,
+		.curve = TEE_ECC_CURVE_NIST_P256,
+		.key_size = 256,
+		.private = ecdsa_any_p256_sha384_private,
+		.public_x = ecdsa_any_p256_sha384_public_x,
+		.public_y = ecdsa_any_p256_sha384_public_y,
+		.size = 32,
+		.digest = ecdsa_any_p256_sha384_digest,
+		.digest_len = sizeof(ecdsa_any_p256_sha384_digest),
+		.sig = ecdsa_any_p256_sha384_sig,
+	},
+	{
+		.name = "ECDSA SHA-256 on P-384",
+		.algo = TEE_ALG_ECDSA_SHA256,
+		.curve = TEE_ECC_CURVE_NIST_P384,
+		.key_size = 384,
+		.private = ecdsa_any_p384_sha256_private,
+		.public_x = ecdsa_any_p384_sha256_public_x,
+		.public_y = ecdsa_any_p384_sha256_public_y,
+		.size = 48,
+		.digest = ecdsa_any_p384_sha256_digest,
+		.digest_len = sizeof(ecdsa_any_p384_sha256_digest),
+		.sig = ecdsa_any_p384_sha256_sig,
+	},
+};
+
+static bool ecdsa_any_verify(ADBG_Case_t *c, TEEC_Session *s,
+			     const struct ecdsa_any_case *t,
+			     const uint8_t *sig)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[3] = { };
+	size_t num_attrs = 0;
+	bool ret = false;
+
+	xtest_add_attr_value(&num_attrs, attrs, TEE_ATTR_ECC_CURVE, t->curve,
+			     0);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_X,
+		       t->public_x, t->size);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_Y,
+		       t->public_y, t->size);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op, t->algo,
+							TEE_MODE_VERIFY,
+							t->key_size)))
+		return false;
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, t->key_size,
+					    TEE_TYPE_ECDSA_PUBLIC_KEY, attrs,
+					    num_attrs, &key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+
+	ret = ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_verify(c, s, op, NULL, 0,
+						       t->digest,
+						       t->digest_len, sig,
+						       2 * t->size));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	return ret;
+}
+
+static bool ecdsa_any_sign(ADBG_Case_t *c, TEEC_Session *s,
+			   const struct ecdsa_any_case *t, uint8_t *sig)
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[4] = { };
+	size_t num_attrs = 0;
+	size_t sig_len = 2 * t->size;
+	bool ret = false;
+
+	xtest_add_attr_value(&num_attrs, attrs, TEE_ATTR_ECC_CURVE, t->curve,
+			     0);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_ECC_PRIVATE_VALUE,
+		       t->private, t->size);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_X,
+		       t->public_x, t->size);
+	xtest_add_attr(&num_attrs, attrs, TEE_ATTR_ECC_PUBLIC_VALUE_Y,
+		       t->public_y, t->size);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_allocate_operation(c, s, &op, t->algo,
+							TEE_MODE_SIGN,
+							t->key_size)))
+		return false;
+	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, t->key_size,
+					    TEE_TYPE_ECDSA_KEYPAIR, attrs,
+					    num_attrs, &key)))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_set_operation_key(c, s, op, key)))
+		goto out;
+
+	ret = ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_asymmetric_sign(c, s, op, NULL, 0,
+						     t->digest, t->digest_len,
+						     sig, &sig_len)) &&
+	      ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 2 * t->size);
+out:
+	if (key != TEE_HANDLE_NULL)
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_free_transient_object(c, s, key));
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_free_operation(c, s, op));
+	return ret;
+}
+
+static void xtest_tee_test_4031(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	uint8_t sig[2 * 48] = { };
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			xtest_teec_open_session(&session, &crypt_user_ta_uuid,
+						NULL, &ret_orig)))
+		return;
+
+	for (n = 0; n < ARRAY_SIZE(ecdsa_any_cases); n++) {
+		const struct ecdsa_any_case *t = ecdsa_any_cases + n;
+
+		/* No ECDSA on the curve at all */
+		if (!ta_crypt_cmd_is_algo_supported(c, &session,
+						    TEE_ALG_ECDSA_SHA256,
+						    t->curve) &&
+		    !ta_crypt_cmd_is_algo_supported(c, &session,
+						    TEE_ALG_ECDSA_SHA384,
+						    t->curve)) {
+			Do_ADBG_Log("%s not supported: skip subcase", t->name);
+			continue;
+		}
+
+		Do_ADBG_BeginSubCase(c, "%s", t->name);
+		/* GP v1.4 table B-2: any hash with the curve of the key */
+		if (ADBG_EXPECT_TRUE(c,
+			ta_crypt_cmd_is_algo_supported(c, &session, t->algo,
+						       t->curve)) &&
+		    ecdsa_any_verify(c, &session, t, t->sig) &&
+		    ecdsa_any_sign(c, &session, t, sig))
+			ecdsa_any_verify(c, &session, t, sig);
+		Do_ADBG_EndSubCase(c, "%s", t->name);
+	}
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4031, xtest_tee_test_4031,
+		 "Test TEE Internal API ECDSA with any hash on any curve");
