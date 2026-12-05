@@ -19379,3 +19379,236 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1059, xtest_pkcs11_test_1059,
 		 "PKCS11: ECDSA with a hash of another size than the curve");
+
+/* Named curves: brainpool (RFC 5639), secp256k1, secp521r1 (SEC 2) */
+static uint8_t cktest_bp256r1_oid[] = {
+	0x06, 0x09, 0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07,
+};
+
+static uint8_t cktest_bp384r1_oid[] = {
+	0x06, 0x09, 0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0b,
+};
+
+static uint8_t cktest_bp512r1_oid[] = {
+	0x06, 0x09, 0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0d,
+};
+
+static uint8_t cktest_secp256k1_oid[] = {
+	0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a,
+};
+
+static uint8_t cktest_p521_oid[] = {
+	0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23,
+};
+
+struct cktest_ec_curve {
+	const char *name;
+	uint8_t *params;
+	size_t params_len;
+	size_t size;
+	const uint8_t *a_private;
+	const uint8_t *a_x;
+	const uint8_t *a_y;
+	const uint8_t *b_x;
+	const uint8_t *b_y;
+	const uint8_t *shared;
+	const uint8_t *sig;
+};
+
+#define CKTEST_EC_CURVE(_name, _oid, _size, _v) { \
+		.name = (_name), \
+		.params = (_oid), \
+		.params_len = sizeof(_oid), \
+		.size = (_size), \
+		.a_private = _v ## _a_private, \
+		.a_x = _v ## _a_x, \
+		.a_y = _v ## _a_y, \
+		.b_x = _v ## _b_x, \
+		.b_y = _v ## _b_y, \
+		.shared = _v ## _shared, \
+		.sig = _v ## _sig, \
+	}
+
+static const struct cktest_ec_curve cktest_ec_curves[] = {
+	CKTEST_EC_CURVE("brainpoolP256r1", cktest_bp256r1_oid, 32,
+			ecc_curves_bp256r1),
+	CKTEST_EC_CURVE("brainpoolP384r1", cktest_bp384r1_oid, 48,
+			ecc_curves_bp384r1),
+	CKTEST_EC_CURVE("brainpoolP512r1", cktest_bp512r1_oid, 64,
+			ecc_curves_bp512r1),
+	CKTEST_EC_CURVE("secp256k1", cktest_secp256k1_oid, 32,
+			ecc_curves_secp256k1),
+	CKTEST_EC_CURVE("P-521", cktest_p521_oid, 66, ecc_curves_p521),
+};
+
+/* CKA_EC_POINT: the DER OCTET STRING of 04 || X || Y */
+static size_t cktest_ec_point(uint8_t *point, const uint8_t *x,
+			      const uint8_t *y, size_t size)
+{
+	size_t len = 1 + 2 * size;
+	size_t h = 0;
+
+	point[h++] = 0x04;
+	if (len > 0x7f)
+		point[h++] = 0x81;
+	point[h++] = len;
+	point[h++] = 0x04;
+	memcpy(point + h, x, size);
+	memcpy(point + h + size, y, size);
+
+	return h + 2 * size;
+}
+
+static void cktest_ec_curve_run(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				const struct cktest_ec_curve *t)
+{
+	CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+	CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+	CK_OBJECT_CLASS secret_class = CKO_SECRET_KEY;
+	CK_KEY_TYPE key_type = CKK_EC;
+	CK_KEY_TYPE secret_type = CKK_GENERIC_SECRET;
+	CK_ULONG secret_len = t->size;
+	uint8_t point[4 + 2 * 66] = { };
+	size_t point_len = cktest_ec_point(point, t->a_x, t->a_y, t->size);
+	uint8_t peer[1 + 2 * 66] = { };
+	CK_ATTRIBUTE pub_tmpl[] = {
+		{ CKA_CLASS, &pub_class, sizeof(pub_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, t->params, t->params_len },
+		{ CKA_EC_POINT, point, point_len },
+	};
+	CK_ATTRIBUTE priv_tmpl[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EC_PARAMS, t->params, t->params_len },
+		{ CKA_VALUE, (CK_VOID_PTR)t->a_private, t->size },
+	};
+	CK_ATTRIBUTE secret_tmpl[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &secret_type, sizeof(secret_type) },
+		{ CKA_VALUE_LEN, &secret_len, sizeof(secret_len) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE gen_pub_tmpl[] = {
+		{ CKA_EC_PARAMS, t->params, t->params_len },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE gen_priv_tmpl[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_MECHANISM sign_mech = { CKM_ECDSA_SHA256, NULL, 0 };
+	CK_MECHANISM gen_mech = { CKM_EC_KEY_PAIR_GEN, NULL, 0 };
+	CK_ECDH1_DERIVE_PARAMS ecdh = { };
+	CK_MECHANISM ecdh_mech = { CKM_ECDH1_DERIVE, &ecdh, sizeof(ecdh) };
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE gen_pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE gen_priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE secret = CK_INVALID_HANDLE;
+	uint8_t value[66] = { };
+	CK_ATTRIBUTE get_value = { CKA_VALUE, value, sizeof(value) };
+	uint8_t sig[2 * 66] = { };
+	CK_ULONG sig_len = sizeof(sig);
+
+	Do_ADBG_BeginSubCase(c, "ECDSA and ECDH on %s", t->name);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, pub_tmpl,
+						 ARRAY_SIZE(pub_tmpl), &pub)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_tmpl,
+						 ARRAY_SIZE(priv_tmpl),
+						 &priv)))
+		goto out;
+
+	/* The signature of Python cryptography */
+	cktest_ecdsa_verify(c, session, &sign_mech, pub, ecc_curves_msg,
+			    sizeof(ecc_curves_msg), t->sig, 2 * t->size,
+			    CKR_OK);
+
+	/* One of the token */
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &sign_mech, priv)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Sign(session, (CK_BYTE_PTR)ecc_curves_msg,
+					sizeof(ecc_curves_msg), sig,
+					&sig_len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 2 * t->size))
+		cktest_ecdsa_verify(c, session, &sign_mech, pub,
+				    ecc_curves_msg, sizeof(ecc_curves_msg),
+				    sig, sig_len, CKR_OK);
+
+	/* ECDH with the point of key B, 04 || X || Y */
+	peer[0] = 0x04;
+	memcpy(peer + 1, t->b_x, t->size);
+	memcpy(peer + 1 + t->size, t->b_y, t->size);
+	ecdh.kdf = CKD_NULL;
+	ecdh.pPublicData = peer;
+	ecdh.ulPublicDataLen = 1 + 2 * t->size;
+	if (ADBG_EXPECT_CK_OK(c, C_DeriveKey(session, &ecdh_mech, priv,
+					     secret_tmpl,
+					     ARRAY_SIZE(secret_tmpl),
+					     &secret)) &&
+	    ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, secret,
+						     &get_value, 1)))
+		ADBG_EXPECT_BUFFER(c, t->shared, t->size, value,
+				   get_value.ulValueLen);
+
+	/* A key pair generated on the curve */
+	if (ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen_mech,
+						   gen_pub_tmpl,
+						   ARRAY_SIZE(gen_pub_tmpl),
+						   gen_priv_tmpl,
+						   ARRAY_SIZE(gen_priv_tmpl),
+						   &gen_pub, &gen_priv))) {
+		sig_len = sizeof(sig);
+		if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &sign_mech,
+						    gen_priv)) &&
+		    ADBG_EXPECT_CK_OK(c, C_Sign(session,
+						(CK_BYTE_PTR)ecc_curves_msg,
+						sizeof(ecc_curves_msg), sig,
+						&sig_len)))
+			cktest_ecdsa_verify(c, session, &sign_mech, gen_pub,
+					    ecc_curves_msg,
+					    sizeof(ecc_curves_msg), sig,
+					    sig_len, CKR_OK);
+	}
+out:
+	if (gen_priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, gen_priv));
+	if (gen_pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, gen_pub));
+	if (secret != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret));
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1060(ADBG_Case_t *c)
+{
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot,
+						CKF_SERIAL_SESSION |
+						CKF_RW_SESSION,
+						NULL, 0, &session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(cktest_ec_curves); n++)
+		cktest_ec_curve_run(c, session, cktest_ec_curves + n);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1060, xtest_pkcs11_test_1060,
+		 "PKCS11: EC keys on Brainpool, secp256k1 and P-521 ECDH");
