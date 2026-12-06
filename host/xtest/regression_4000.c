@@ -12482,3 +12482,255 @@ out:
 }
 ADBG_CASE_DEFINE(regression, 4034, xtest_tee_test_4034,
 		 "Test TEE Internal API AES-CCM nonce and payload lengths");
+
+/*
+ * A cipher or AE step whose input and output are in one TA buffer, at
+ * offsets in_offs and out_offs
+ */
+static TEEC_Result ta_crypt_cmd_one_buffer(TEEC_Session *s,
+					   TEE_OperationHandle oph,
+					   uint32_t func, const void *src,
+					   size_t src_len, uint32_t in_offs,
+					   uint32_t out_offs, void *dst,
+					   size_t *dst_len)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	uint32_t ret_orig = 0;
+
+	assert((uintptr_t)oph <= UINT32_MAX);
+	op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+	op.params[0].value.b = func;
+	op.params[1].tmpref.buffer = (void *)src;
+	op.params[1].tmpref.size = src_len;
+	op.params[2].value.a = in_offs;
+	op.params[2].value.b = out_offs;
+	op.params[3].tmpref.buffer = dst;
+	op.params[3].tmpref.size = *dst_len;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_OUTPUT);
+
+	res = TEEC_InvokeCommand(s, TA_CRYPT_CMD_ONE_BUFFER, &op, &ret_orig);
+	*dst_len = op.params[3].tmpref.size;
+	return res;
+}
+
+/* An AES operation with a 128-bit all zero key */
+static bool one_buffer_aes_op(ADBG_Case_t *c, TEEC_Session *s, uint32_t algo,
+			      TEE_OperationHandle *oph)
+{
+	static const uint8_t key[16] = { };
+	TEE_ObjectHandle obj = TEE_HANDLE_NULL;
+	TEE_Attribute attr = { };
+	size_t attr_count = 0;
+	bool ok = false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, oph, algo,
+						TEE_MODE_ENCRYPT, 128)))
+		return false;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s, TEE_TYPE_AES, 128,
+						       &obj)))
+		return false;
+
+	xtest_add_attr(&attr_count, &attr, TEE_ATTR_SECRET_VALUE, key,
+		       sizeof(key));
+	ok = ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, obj, &attr,
+						       attr_count)) &&
+	     ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, *oph, obj));
+
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_free_transient_object(c, s, obj));
+	return ok;
+}
+
+/*
+ * AES-CBC: with 8 bytes retained, an update in place is refused and leaves
+ * the operation as it was; in place without retained data works.
+ */
+static void test_4035_cipher_in_place(ADBG_Case_t *c, TEEC_Session *s,
+				      const uint8_t *data)
+{
+	static const uint8_t iv[16] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_OperationHandle ref = TEE_HANDLE_NULL;
+	uint8_t out[48] = { };
+	uint8_t ref_out[48] = { };
+	size_t out_len = 0;
+	size_t len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Cipher in place with retained data");
+
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, &op) ||
+	    !one_buffer_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, &ref) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_init(c, s, op, iv, sizeof(iv))) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_init(c, s, ref, iv, sizeof(iv))))
+		goto out;
+
+	len = sizeof(out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_update(c, s, op, data, 8, out, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 0))
+		goto out;
+
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_DATA_TO_WRITE,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_UPDATE,
+					data + 8, 32, 0, 0, out, &len));
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_DATA_TO_WRITE,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_FINAL,
+					data + 8, 40, 0, 0, out, &len));
+
+	/* The operation goes on with disjoint buffers */
+	len = sizeof(out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_UPDATE,
+					data + 8, 32, 0, 64, out, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 32))
+		goto out;
+	out_len = len;
+	len = sizeof(out) - out_len;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_do_final(c, s, op, data + 40, 8,
+					     out + out_len, &len)))
+		goto out;
+	out_len += len;
+
+	/* In place without retained data */
+	len = sizeof(ref_out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, ref,
+					TA_CRYPT_ONE_BUFFER_CIPHER_FINAL,
+					data, 48, 0, 0, ref_out, &len)) ||
+	    !ADBG_EXPECT_BUFFER(c, ref_out, len, out, out_len))
+		goto out;
+
+	/*
+	 * In place with retained data, but input that all fits next to it:
+	 * read before any output is written, so nothing is corrupted
+	 */
+	len = sizeof(out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_init(c, s, op, iv, sizeof(iv))) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_update(c, s, op, data, 8, out, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 0))
+		goto out;
+	len = sizeof(out);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_FINAL,
+					data + 8, 8, 0, 0, out, &len)))
+		ADBG_EXPECT_BUFFER(c, ref_out, 16, out, len);
+out:
+	if (op != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, op);
+	if (ref != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, ref);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* The same for AES-CCM, which libutee feeds to the core in blocks */
+static void test_4035_ae_in_place(ADBG_Case_t *c, TEEC_Session *s,
+				  const uint8_t *data)
+{
+	static const uint8_t nonce[12] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_OperationHandle ref = TEE_HANDLE_NULL;
+	uint8_t out[48] = { };
+	uint8_t ref_out[48] = { };
+	uint8_t tag[16] = { };
+	size_t tag_len = 0;
+	size_t len = 0;
+
+	Do_ADBG_BeginSubCase(c, "AE in place with retained data");
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_AES_CCM,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("AES-CCM not supported: skip subcase");
+		goto out;
+	}
+
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CCM, &op) ||
+	    !one_buffer_aes_op(c, s, TEE_ALG_AES_CCM, &ref) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, op, nonce, sizeof(nonce), 16, 0,
+				     40)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, ref, nonce, sizeof(nonce), 16, 0,
+				     40)))
+		goto out;
+
+	len = sizeof(out);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_update(c, s, op, data, 8, out, &len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 0))
+		goto out;
+
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_DATA_TO_WRITE,
+		ta_crypt_cmd_one_buffer(s, op, TA_CRYPT_ONE_BUFFER_AE_UPDATE,
+					data + 8, 16, 0, 0, out, &len));
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_ERROR_DATA_TO_WRITE,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL,
+					data + 8, 32, 0, 0, out, &len));
+
+	/* The operation goes on with disjoint buffers */
+	len = sizeof(out);
+	tag_len = sizeof(tag);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_encrypt_final(c, s, op, data + 8, 32, out,
+					      &len, tag, &tag_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 40))
+		goto out;
+
+	/* In place without retained data */
+	len = sizeof(ref_out);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, ref,
+					TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL,
+					data, 40, 0, 0, ref_out, &len)))
+		ADBG_EXPECT_BUFFER(c, ref_out, len, out, 40);
+out:
+	if (op != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, op);
+	if (ref != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, ref);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4035(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	uint8_t data[48] = { };
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	for (n = 0; n < sizeof(data); n++)
+		data[n] = n;
+
+	test_4035_cipher_in_place(c, &session, data);
+	test_4035_ae_in_place(c, &session, data);
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4035, xtest_tee_test_4035,
+		 "Test TEE Internal API cipher and AE input and output buffers");

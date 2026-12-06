@@ -8,10 +8,12 @@
 #include <assert.h>
 #include <cryp_taf.h>
 #include <memtag.h>
+#include <ta_crypt.h>
 #include <tee_internal_api.h>
 #include <trace.h>
 #include <user_ta_header.h>
 #include <utee_defines.h>
+#include <util.h>
 
 #include "handle.h"
 
@@ -1220,4 +1222,71 @@ TEE_Result ta_entry_is_algo_supported(uint32_t param_type,
 						     params[0].value.b);
 
 	return TEE_SUCCESS;
+}
+
+TEE_Result ta_entry_one_buffer(uint32_t param_type, TEE_Param params[4])
+{
+	TEE_OperationHandle op = op_handle_lookup(params[0].value.a);
+	size_t in_offs = params[2].value.a;
+	size_t out_offs = params[2].value.b;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint8_t tag[16] = { };
+	size_t tag_len = sizeof(tag);
+	size_t in_len = 0;
+	size_t buf_size = 0;
+	size_t out_len = 0;
+	uint8_t *buf = NULL;
+
+	ASSERT_PARAM_TYPE(TEE_PARAM_TYPES
+			  (TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_INPUT,
+			   TEE_PARAM_TYPE_VALUE_INPUT,
+			   TEE_PARAM_TYPE_MEMREF_OUTPUT));
+
+	in_len = params[1].memref.size;
+	if (in_offs > 256 || out_offs > 256 || in_len > 4096)
+		return TEE_ERROR_BAD_PARAMETERS;
+
+	/* Room for the input and for the data the operation retains */
+	buf_size = MAX(in_offs, out_offs) + in_len + 64;
+	out_len = buf_size - out_offs;
+	buf = TEE_Malloc(buf_size, 0);
+	if (!buf)
+		return TEE_ERROR_OUT_OF_MEMORY;
+	TEE_MemMove(buf + in_offs, params[1].memref.buffer, in_len);
+
+	switch (params[0].value.b) {
+	case TA_CRYPT_ONE_BUFFER_CIPHER_UPDATE:
+		res = TEE_CipherUpdate(op, buf + in_offs, in_len,
+				       buf + out_offs, &out_len);
+		break;
+	case TA_CRYPT_ONE_BUFFER_CIPHER_FINAL:
+		res = TEE_CipherDoFinal(op, buf + in_offs, in_len,
+					buf + out_offs, &out_len);
+		break;
+	case TA_CRYPT_ONE_BUFFER_AE_UPDATE:
+		res = TEE_AEUpdate(op, buf + in_offs, in_len, buf + out_offs,
+				   &out_len);
+		break;
+	case TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL:
+		res = TEE_AEEncryptFinal(op, buf + in_offs, in_len,
+					 buf + out_offs, &out_len, tag,
+					 &tag_len);
+		break;
+	default:
+		res = TEE_ERROR_BAD_PARAMETERS;
+		break;
+	}
+
+	if (!res) {
+		if (out_len > params[3].memref.size)
+			res = TEE_ERROR_SHORT_BUFFER;
+		else
+			TEE_MemMove(params[3].memref.buffer, buf + out_offs,
+				    out_len);
+		params[3].memref.size = out_len;
+	}
+
+	TEE_Free(buf);
+	return res;
 }

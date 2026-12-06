@@ -748,4 +748,22 @@
  * TEE_GetREETime_PS() on valid arguments, and return the first error.
  */
 #define TA_CRYPT_CMD_PS_FUNCTIONS		97
+
+/*
+ * TEE_CipherUpdate(), TEE_CipherDoFinal(), TEE_AEUpdate() or
+ * TEE_AEEncryptFinal() with the input and the output in one TA buffer, at
+ * the given offsets from its start: in place, overlapping or disjoint.
+ * The AE tag is discarded.
+ * in		params[0].value.a = operation
+ * in		params[0].value.b = TA_CRYPT_ONE_BUFFER_*
+ * in		params[1].memref = input
+ * in		params[2].value.a = offset of the input, at most 256
+ * in		params[2].value.b = offset of the output, at most 256
+ * out		params[3].memref = output
+ */
+#define TA_CRYPT_CMD_ONE_BUFFER			98
+#define TA_CRYPT_ONE_BUFFER_CIPHER_UPDATE	0
+#define TA_CRYPT_ONE_BUFFER_CIPHER_FINAL	1
+#define TA_CRYPT_ONE_BUFFER_AE_UPDATE		2
+#define TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL	3
 #endif /*TA_CRYPT_H */
