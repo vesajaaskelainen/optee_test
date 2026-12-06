@@ -20131,3 +20131,127 @@ out_close_lib:
 ADBG_CASE_DEFINE(pkcs11, 1061, xtest_pkcs11_test_1061,
 		 "PKCS11: SLH-DSA (FIPS 205) keys and signatures");
 #endif /* CKM_SLH_DSA && CKM_ML_DSA */
+
+/*
+ * RSA keys up to the TEE core's limit, 8192 bits since GP TEE Internal
+ * Core API v1.4 makes 6144 to 8192 mandatory: the mechanism info, and
+ * the 8192-bit key of ac_rsassa_vect26 imported, signing as OpenSSL did.
+ */
+#if __has_include(<conf.h>)
+#include <conf.h>
+#endif
+
+static void xtest_pkcs11_test_1062(ADBG_Case_t *c)
+{
+	static const CK_MECHANISM_TYPE mechas[] = {
+		CKM_RSA_PKCS_KEY_PAIR_GEN, CKM_RSA_PKCS, CKM_SHA256_RSA_PKCS,
+		CKM_RSA_PKCS_OAEP, CKM_SHA256_RSA_PKCS_PSS,
+	};
+	static uint8_t sig[1024];
+	CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+	CK_OBJECT_CLASS pub_class = CKO_PUBLIC_KEY;
+	CK_KEY_TYPE key_type = CKK_RSA;
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsassa_vect26_modulus,
+		  sizeof(ac_rsassa_vect26_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsassa_vect26_pub_exp,
+		  sizeof(ac_rsassa_vect26_pub_exp) },
+		{ CKA_PRIVATE_EXPONENT, (CK_VOID_PTR)ac_rsassa_vect26_priv_exp,
+		  sizeof(ac_rsassa_vect26_priv_exp) },
+		{ CKA_PRIME_1, (CK_VOID_PTR)ac_rsassa_vect26_prime1,
+		  sizeof(ac_rsassa_vect26_prime1) },
+		{ CKA_PRIME_2, (CK_VOID_PTR)ac_rsassa_vect26_prime2,
+		  sizeof(ac_rsassa_vect26_prime2) },
+		{ CKA_EXPONENT_1, (CK_VOID_PTR)ac_rsassa_vect26_exp1,
+		  sizeof(ac_rsassa_vect26_exp1) },
+		{ CKA_EXPONENT_2, (CK_VOID_PTR)ac_rsassa_vect26_exp2,
+		  sizeof(ac_rsassa_vect26_exp2) },
+		{ CKA_COEFFICIENT, (CK_VOID_PTR)ac_rsassa_vect26_coeff,
+		  sizeof(ac_rsassa_vect26_coeff) },
+	};
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_CLASS, &pub_class, sizeof(pub_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsassa_vect26_modulus,
+		  sizeof(ac_rsassa_vect26_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsassa_vect26_pub_exp,
+		  sizeof(ac_rsassa_vect26_pub_exp) },
+	};
+	CK_MECHANISM mecha = { CKM_SHA256_RSA_PKCS, NULL, 0 };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_ULONG sig_len = 0;
+	CK_SLOT_ID slot = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "RSA mechanism info: the TEE core's limit");
+	for (i = 0; i < ARRAY_SIZE(mechas); i++) {
+		if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, mechas[i],
+							     &info)))
+			break;
+#ifdef CFG_CORE_BIGNUM_MAX_BITS
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==,
+					     CFG_CORE_BIGNUM_MAX_BITS);
+#else
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, >=, 4096);
+#endif
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (info.ulMaxKeySize < 8192) {
+		Do_ADBG_Log("RSA keys up to %lu bits: skip the 8192-bit key",
+			    info.ulMaxKeySize);
+		goto out_close_lib;
+	}
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "RSA 8192-bit key: import, sign, verify");
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_attrs,
+						 ARRAY_SIZE(priv_attrs),
+						 &priv)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, pub_attrs,
+						 ARRAY_SIZE(pub_attrs), &pub)))
+		goto out;
+
+	/* RSASSA-PKCS1-v1_5 is deterministic: OpenSSL's signature */
+	sig_len = sizeof(sig);
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &mecha, priv)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Sign(session,
+					(CK_BYTE_PTR)ac_rsassa_vect26_ptx,
+					sizeof(ac_rsassa_vect26_ptx), sig,
+					&sig_len)))
+		ADBG_EXPECT_BUFFER(c, ac_rsassa_vect26_out,
+				   sizeof(ac_rsassa_vect26_out), sig, sig_len);
+
+	if (ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &mecha, pub)))
+		ADBG_EXPECT_CK_OK(c, C_Verify(session,
+					      (CK_BYTE_PTR)ac_rsassa_vect26_ptx,
+					      sizeof(ac_rsassa_vect26_ptx),
+					      (CK_BYTE_PTR)ac_rsassa_vect26_out,
+					      sizeof(ac_rsassa_vect26_out)));
+out:
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	Do_ADBG_EndSubCase(c, NULL);
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1062, xtest_pkcs11_test_1062,
+		 "PKCS11: RSA keys up to the TEE core's limit (8192 bits)");
