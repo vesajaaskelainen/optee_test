@@ -12239,3 +12239,216 @@ out:
 ADBG_CASE_DEFINE(regression, 4033, xtest_tee_test_4033,
 		 "Test TEE Internal API SLH-DSA (FIPS 205)");
 #endif /* TEE_ATTR_SLHDSA_PRIVATE_KEY && TEE_ALG_MLDSA && TEE_ALG_MLKEM */
+
+/*
+ * AES-CCM (RFC 3610): the nonce has 15 - L bytes, where L bytes hold the
+ * payload length. A nonce that leaves too few bytes for the payload length
+ * must be refused: shortening it encrypts under another nonce.
+ */
+#ifdef OPENSSL_FOUND
+#include <openssl/evp.h>
+
+static bool ossl_aes_ccm(const uint8_t *key, const uint8_t *nonce,
+			 size_t nonce_len, const uint8_t *ptx, size_t len,
+			 uint8_t *ctx, uint8_t tag[16])
+{
+	EVP_CIPHER_CTX *e = EVP_CIPHER_CTX_new();
+	int out_len = 0;
+	bool ok = false;
+
+	ok = e && EVP_EncryptInit_ex(e, EVP_aes_128_ccm(), NULL, NULL, NULL) &&
+	     EVP_CIPHER_CTX_ctrl(e, EVP_CTRL_CCM_SET_IVLEN, nonce_len, NULL) &&
+	     EVP_CIPHER_CTX_ctrl(e, EVP_CTRL_CCM_SET_TAG, 16, NULL) &&
+	     EVP_EncryptInit_ex(e, NULL, NULL, key, nonce) &&
+	     EVP_EncryptUpdate(e, NULL, &out_len, NULL, len) &&
+	     EVP_EncryptUpdate(e, ctx, &out_len, ptx, len) &&
+	     EVP_EncryptFinal_ex(e, ctx + out_len, &out_len) &&
+	     EVP_CIPHER_CTX_ctrl(e, EVP_CTRL_CCM_GET_TAG, 16, tag);
+	EVP_CIPHER_CTX_free(e);
+	return ok;
+}
+#endif
+
+/* AE init that a TA panic may answer: invoked directly */
+static TEEC_Result ccm_ae_init(TEEC_Session *s, TEE_OperationHandle oph,
+			       const uint8_t *nonce, size_t nonce_len,
+			       size_t payload_len, uint32_t *ret_orig)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+
+	op.params[0].value.a = (uint32_t)(uintptr_t)oph;
+	op.params[0].value.b = 16;
+	op.params[1].tmpref.buffer = (void *)nonce;
+	op.params[1].tmpref.size = nonce_len;
+	op.params[2].value.a = 0;
+	op.params[2].value.b = payload_len;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_VALUE_INPUT, TEEC_NONE);
+
+	return TEEC_InvokeCommand(s, TA_CRYPT_CMD_AE_INIT, &op, ret_orig);
+}
+
+static bool ccm_operation(ADBG_Case_t *c, TEEC_Session *s,
+			  const uint8_t *key, TEE_OperationHandle *oph)
+{
+	TEE_ObjectHandle key_handle = TEE_HANDLE_NULL;
+	TEE_Attribute attr = { };
+	size_t n = 0;
+	bool ok = false;
+
+	xtest_add_attr(&n, &attr, TEE_ATTR_SECRET_VALUE, key, 16);
+	ok = ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, s, oph, TEE_ALG_AES_CCM,
+						TEE_MODE_ENCRYPT, 128)) &&
+	     ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s, TEE_TYPE_AES,
+						       128, &key_handle)) &&
+	     ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_populate_transient_object(c, s, key_handle, &attr,
+						       n)) &&
+	     ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, s, *oph, key_handle));
+	if (key_handle != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key_handle);
+	return ok;
+}
+
+/* Encrypt in 4 KiB parts: a 64 KiB payload is more than one call takes */
+static TEEC_Result ccm_encrypt(ADBG_Case_t *c, TEEC_Session *s,
+			       TEE_OperationHandle oph, const uint8_t *ptx,
+			       size_t len, uint8_t *ctx, size_t ctx_size,
+			       size_t *ctx_len, uint8_t *tag, size_t *tag_len)
+{
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	size_t done = 0;
+	size_t out = 0;
+	size_t dlen = 0;
+
+	while (len - done > 4096) {
+		dlen = ctx_size - out;
+		res = ta_crypt_cmd_ae_update(c, s, oph, ptx + done, 4096,
+					     ctx + out, &dlen);
+		if (res)
+			return res;
+		done += 4096;
+		out += dlen;
+	}
+	dlen = ctx_size - out;
+	res = ta_crypt_cmd_ae_encrypt_final(c, s, oph, ptx + done, len - done,
+					    ctx + out, &dlen, tag, tag_len);
+	*ctx_len = out + dlen;
+	return res;
+}
+
+static void xtest_tee_test_4034(ADBG_Case_t *c)
+{
+	static const uint8_t key[16] = {
+		0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+		0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+	};
+	static const uint8_t nonce[14] = {
+		0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+		0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
+	};
+	static const struct {
+		size_t nonce_len;
+		size_t payload_len;
+		bool valid;
+	} cases[] = {
+		{ 13, 65535, true },	/* L = 2 */
+		{ 12, 65536, true },	/* L = 3 */
+		{ 7, 70000, true },	/* L = 8 */
+		{ 13, 65536, false },	/* needs L = 3: a 12-byte nonce */
+		{ 12, 1 << 24, false },	/* needs L = 4 */
+		{ 6, 16, false },	/* L = 9 > 8 */
+		{ 14, 16, false },	/* L = 1 < 2 */
+	};
+	static uint8_t ptx[70000];
+	static uint8_t ctx[70000];
+#ifdef OPENSSL_FOUND
+	static uint8_t ref[70000];
+	uint8_t ref_tag[16] = { };
+#endif
+	TEEC_Session session = { };
+	TEE_OperationHandle oph = TEE_HANDLE_NULL;
+	uint8_t tag[16] = { };
+	size_t ctx_len = 0;
+	size_t tag_len = 0;
+	uint32_t ret_orig = 0;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	size_t n = 0;
+
+	memset(ptx, 0x5a, sizeof(ptx));
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		size_t nl = cases[n].nonce_len;
+		size_t pl = cases[n].payload_len;
+
+		const char *what = "refused";
+
+		if (cases[n].valid)
+			what = "valid";
+		Do_ADBG_BeginSubCase(c, "AES-CCM nonce %zu, payload %zu: %s",
+				     nl, pl, what);
+		if (!ccm_operation(c, &session, key, &oph))
+			goto next;
+
+		res = ccm_ae_init(&session, oph, nonce, nl, pl, &ret_orig);
+		if (!cases[n].valid && res == TEEC_ERROR_TARGET_DEAD) {
+			/* The TA panicked as GP v1.4 TEE_AEInit() says */
+			ADBG_EXPECT_TEEC_ERROR_ORIGIN(c, TEEC_ORIGIN_TEE,
+						      ret_orig);
+			oph = TEE_HANDLE_NULL;
+			TEEC_CloseSession(&session);
+			if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+				xtest_teec_open_session(&session,
+							&crypt_user_ta_uuid,
+							NULL, &ret_orig)))
+				goto out;
+			goto next;
+		}
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
+			goto next;
+		ADBG_EXPECT_TRUE(c, cases[n].valid);
+		if (pl > sizeof(ptx))
+			goto next;
+
+		tag_len = sizeof(tag);
+		if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ccm_encrypt(c, &session, oph, ptx, pl, ctx, sizeof(ctx),
+				    &ctx_len, tag, &tag_len)))
+			goto next;
+#ifdef OPENSSL_FOUND
+		if (cases[n].valid) {
+			if (ADBG_EXPECT_TRUE(c, ossl_aes_ccm(key, nonce, nl, ptx,
+							     pl, ref,
+							     ref_tag))) {
+				ADBG_EXPECT_BUFFER(c, ref, pl, ctx, ctx_len);
+				ADBG_EXPECT_BUFFER(c, ref_tag, 16, tag,
+						   tag_len);
+			}
+		} else if (ossl_aes_ccm(key, nonce, 15 - 3, ptx, pl, ref,
+					ref_tag) &&
+			   !memcmp(ref, ctx, pl) && !memcmp(ref_tag, tag, 16)) {
+			Do_ADBG_Log("TEE encrypted with 12 of 13 nonce bytes");
+		}
+#else
+		if (!n)
+			Do_ADBG_Log("No OpenSSL: CCM output not compared");
+#endif
+next:
+		if (oph != TEE_HANDLE_NULL)
+			ta_crypt_cmd_free_operation(c, &session, oph);
+		oph = TEE_HANDLE_NULL;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+out:
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4034, xtest_tee_test_4034,
+		 "Test TEE Internal API AES-CCM nonce and payload lengths");
