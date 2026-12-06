@@ -181,6 +181,9 @@ TEE_Result TA_InvokeCommandEntryPoint(void *pSessionContext,
 	case TA_CRYPT_CMD_PS_FUNCTIONS:
 		return ta_entry_ps_functions(nParamTypes, pParams);
 
+	case TA_CRYPT_CMD_ONE_BUFFER:
+		return ta_entry_one_buffer(nParamTypes, pParams);
+
 	case TA_CRYPT_CMD_GENERATE_KEY:
 		return ta_entry_generate_key(nParamTypes, pParams);
 

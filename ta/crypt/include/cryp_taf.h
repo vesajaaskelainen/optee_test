@@ -98,6 +98,7 @@ TEE_Result ta_entry_copy_operation_ps(uint32_t param_type,
 				      TEE_Param params[4]);
 TEE_Result ta_entry_derive_key_ps(uint32_t param_type, TEE_Param params[4]);
 TEE_Result ta_entry_ae_update_aad_ps(uint32_t param_type, TEE_Param params[4]);
+TEE_Result ta_entry_one_buffer(uint32_t param_type, TEE_Param params[4]);
 TEE_Result ta_entry_ps_functions(uint32_t param_type, TEE_Param params[4]);
 
 TEE_Result ta_entry_random_number_generate(uint32_t param_type,
