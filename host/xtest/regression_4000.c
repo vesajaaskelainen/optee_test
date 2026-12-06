@@ -12377,6 +12377,7 @@ static void xtest_tee_test_4034(ADBG_Case_t *c)
 	size_t tag_len = 0;
 	uint32_t ret_orig = 0;
 	TEEC_Result res = TEEC_ERROR_GENERIC;
+	bool masked = false;
 	size_t n = 0;
 
 	memset(ptx, 0x5a, sizeof(ptx));
@@ -12447,6 +12448,35 @@ next:
 		oph = TEE_HANDLE_NULL;
 		Do_ADBG_EndSubCase(c, NULL);
 	}
+
+#ifdef TA_CRYPT_CMD_MASK_PANICS
+	/* GP v1.4: with panics masked, TEE_PANIC_BAD_IV and the TA goes on */
+	Do_ADBG_BeginSubCase(c, "AES-CCM refused nonces with panics masked");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 1,
+								  &masked)))
+		goto masked_out;
+	for (n = 0; n < ARRAY_SIZE(cases); n++) {
+		if (cases[n].valid)
+			continue;
+		if (!ccm_operation(c, &session, key, &oph))
+			break;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_IV,
+			ccm_ae_init(&session, oph, nonce, cases[n].nonce_len,
+				    cases[n].payload_len, &ret_orig));
+		ta_crypt_cmd_free_operation(c, &session, oph);
+		oph = TEE_HANDLE_NULL;
+	}
+	/* The operation can still be initialized with a valid nonce */
+	if (ccm_operation(c, &session, key, &oph)) {
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ccm_ae_init(&session, oph, nonce, 13, 16, &ret_orig));
+		ta_crypt_cmd_free_operation(c, &session, oph);
+	}
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 0,
+							     &masked));
+masked_out:
+	Do_ADBG_EndSubCase(c, NULL);
+#endif
 out:
 	TEEC_CloseSession(&session);
 }
