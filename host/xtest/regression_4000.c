@@ -12712,11 +12712,151 @@ out:
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/* Partly overlapping buffers, with Panics masked */
+static void test_4035_not_disjoint(ADBG_Case_t *c, TEEC_Session *s,
+				   const uint8_t *data)
+{
+	static const uint8_t iv[16] = { };
+	static const uint8_t nonce[12] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_OperationHandle ae = TEE_HANDLE_NULL;
+	uint8_t out[64] = { };
+	size_t len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Overlapping buffers with Panics masked");
+
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CBC_NOPAD, &op) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_init(c, s, op, iv, sizeof(iv))))
+		goto out;
+
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_NOT_DISJOINT,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_UPDATE,
+					data, 32, 0, 16, out, &len));
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_NOT_DISJOINT,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_FINAL,
+					data, 32, 16, 0, out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, op,
+					TA_CRYPT_ONE_BUFFER_CIPHER_FINAL,
+					data, 32, 0, 32, out, &len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 32);
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_AES_CCM,
+					    TEE_CRYPTO_ELEMENT_NONE))
+		goto out;
+
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CCM, &ae) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, ae, nonce, sizeof(nonce), 16, 0,
+				     32)))
+		goto out;
+
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_NOT_DISJOINT,
+		ta_crypt_cmd_one_buffer(s, ae, TA_CRYPT_ONE_BUFFER_AE_UPDATE,
+					data, 16, 0, 8, out, &len));
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_NOT_DISJOINT,
+		ta_crypt_cmd_one_buffer(s, ae,
+					TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL,
+					data, 32, 8, 0, out, &len));
+	len = sizeof(out);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_one_buffer(s, ae,
+					TA_CRYPT_ONE_BUFFER_AE_ENCRYPT_FINAL,
+					data, 32, 0, 32, out, &len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 32);
+out:
+	if (op != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, op);
+	if (ae != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, ae);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/* Input lengths, with Panics masked */
+static void test_4035_lengths(ADBG_Case_t *c, TEEC_Session *s,
+			      const uint8_t *data)
+{
+	static const uint8_t nonce[12] = { };
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_OperationHandle ae = TEE_HANDLE_NULL;
+	TEE_OperationHandle ae2 = TEE_HANDLE_NULL;
+	uint8_t out[64] = { };
+	uint8_t tag[16] = { };
+	size_t tag_len = 0;
+	size_t len = 0;
+
+	Do_ADBG_BeginSubCase(c, "Input lengths with Panics masked");
+
+	/* A cipher without padding takes whole blocks */
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_ECB_NOPAD, &op) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_cipher_init(c, s, op, NULL, 0)))
+		goto out;
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_INPUT_LENGTH,
+		ta_crypt_cmd_cipher_do_final(c, s, op, data, 15, out, &len));
+
+	if (!ta_crypt_cmd_is_algo_supported(c, s, TEE_ALG_AES_CCM,
+					    TEE_CRYPTO_ELEMENT_NONE))
+		goto out;
+
+	/* AES-CCM takes the payload and AAD lengths up front */
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CCM, &ae) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, ae, nonce, sizeof(nonce), 16, 0,
+				     32)))
+		goto out;
+	len = sizeof(out);
+	tag_len = sizeof(tag);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_AAD_LENGTH,
+		ta_crypt_cmd_ae_encrypt_final(c, s, ae, data, 16, out, &len,
+					      tag, &tag_len));
+	len = sizeof(out);
+	tag_len = sizeof(tag);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_INPUT_LENGTH,
+		ta_crypt_cmd_ae_encrypt_final(c, s, ae, data, 48, out, &len,
+					      tag, &tag_len));
+	/* The operation is unchanged */
+	len = sizeof(out);
+	tag_len = sizeof(tag);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_encrypt_final(c, s, ae, data, 32, out, &len,
+					      tag, &tag_len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, len, ==, 32);
+
+	if (!one_buffer_aes_op(c, s, TEE_ALG_AES_CCM, &ae2) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_ae_init(c, s, ae2, nonce, sizeof(nonce), 16, 16,
+				     32)))
+		goto out;
+	len = sizeof(out);
+	ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_AAD_LENGTH,
+		ta_crypt_cmd_ae_decrypt_final(c, s, ae2, data, 32, out, &len,
+					      tag, sizeof(tag)));
+out:
+	if (op != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, op);
+	if (ae != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, ae);
+	if (ae2 != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, s, ae2);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
 static void xtest_tee_test_4035(ADBG_Case_t *c)
 {
 	TEEC_Session session = { };
 	uint32_t ret_orig = 0;
 	uint8_t data[48] = { };
+	bool state = false;
 	size_t n = 0;
 
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
@@ -12729,6 +12869,14 @@ static void xtest_tee_test_4035(ADBG_Case_t *c)
 
 	test_4035_cipher_in_place(c, &session, data);
 	test_4035_ae_in_place(c, &session, data);
+
+	if (ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 1,
+								 &state))) {
+		test_4035_not_disjoint(c, &session, data);
+		test_4035_lengths(c, &session, data);
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_mask_panics(&session, 0, &state));
+	}
 
 	TEEC_CloseSession(&session);
 }
