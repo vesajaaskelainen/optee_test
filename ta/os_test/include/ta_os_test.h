@@ -99,6 +99,8 @@
 #define TA_OS_TEST_CMD_STACK_SMASH          46
 
 #define TA_OS_TEST_CMD_RISCV_VEC_CONTEXT    47
+#define TA_OS_TEST_CMD_CLIENT_PATH          48
+#define TA_OS_TEST_CMD_CLIENT_PATH_TA2TA    49
 
 /*
  * Sub-tests of TA_OS_TEST_CMD_RISCV_VEC_CONTEXT, selected with

@@ -4123,3 +4123,142 @@ out:
 }
 ADBG_CASE_DEFINE(regression, 1048, xtest_tee_test_1048,
 		 "Test stack canaries");
+
+/*
+ * GP TEE Internal Core API v1.4 gpd.client.path, CBOR gp_tee_pathList
+ * from this TEE to the client. OP-TEE gives the minimal form:
+ * - xtest, in the normal world:
+ *   [ { 0: 0, 1: "optee-tz" }, { 0: 0, 1: "ree" } ]
+ *   and with NS virtualization the guest after the hypervisor:
+ *   [ { 0: 0, 1: "optee-tz" }, { 0: 0, 1: "ree" },
+ *     { 0: 0, 1: "ree-guest-<id>", 2: "ree" } ]
+ * - a TA of this TEE, its parent OP-TEE:
+ *   [ { 0: 0, 1: "optee-tz" }, { 0: 0, 1: "<UUID>", 2: "optee-tz" } ]
+ * The TA checks that gpd.client.pathHash is the SHA-256 of the path.
+ */
+static const uint8_t client_path_tee_item[] = {
+	0xa2, 0x00, 0x00, 0x01, 0x68,
+	'o', 'p', 't', 'e', 'e', '-', 't', 'z',
+};
+
+static const uint8_t client_path_ree_item[] = {
+	0xa2, 0x00, 0x00, 0x01, 0x63, 'r', 'e', 'e',
+};
+
+static TEEC_Result client_path(TEEC_Session *session, uint32_t cmd,
+			       uint8_t *path, size_t *path_len)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	uint32_t ret_orig = 0;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_MEMREF_TEMP_OUTPUT, TEEC_NONE,
+					 TEEC_NONE, TEEC_NONE);
+	op.params[0].tmpref.buffer = path;
+	op.params[0].tmpref.size = *path_len;
+	res = TEEC_InvokeCommand(session, cmd, &op, &ret_orig);
+	*path_len = op.params[0].tmpref.size;
+
+	return res;
+}
+
+static void xtest_tee_test_1049(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+	uint8_t path[128] = { };
+	size_t path_len = sizeof(path);
+	uint8_t expected[128] = { };
+	size_t exp_len = 0;
+	const TEEC_UUID *u = &os_test_ta_uuid;
+	char name[40] = { };
+	size_t name_len = 0;
+	char *guest = NULL;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &os_test_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "gpd.client.path of a normal world client");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		client_path(&session, TA_OS_TEST_CMD_CLIENT_PATH, path,
+			    &path_len)))
+		goto out_subcase;
+
+	exp_len = 1 + sizeof(client_path_tee_item) +
+		  sizeof(client_path_ree_item);
+	if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, path_len, >=, exp_len))
+		goto out_subcase;
+
+	expected[0] = path[0] == 0x83 ? 0x83 : 0x82;
+	memcpy(expected + 1, client_path_tee_item,
+	       sizeof(client_path_tee_item));
+	memcpy(expected + 1 + sizeof(client_path_tee_item),
+	       client_path_ree_item, sizeof(client_path_ree_item));
+
+	if (path[0] == 0x83) {
+		/* The guest: { 0: 0, 1: "ree-guest-<id>", 2: "ree" } */
+		guest = (char *)path + exp_len + 5;
+		name_len = path[exp_len + 4] & 0x1f;
+		if (ADBG_EXPECT_COMPARE_UNSIGNED(c, path_len, >, exp_len + 5) &&
+		    ADBG_EXPECT_COMPARE_UNSIGNED(c, name_len, <,
+						 sizeof(name))) {
+			memcpy(name, guest, name_len);
+			Do_ADBG_Log("client path ends at guest \"%s\"", name);
+			ADBG_EXPECT_TRUE(c, !strncmp(name, "ree-guest-", 10));
+			expected[exp_len++] = 0xa3;
+			expected[exp_len++] = 0x00;
+			expected[exp_len++] = 0x00;
+			expected[exp_len++] = 0x01;
+			expected[exp_len++] = 0x60 | name_len;
+			memcpy(expected + exp_len, name, name_len);
+			exp_len += name_len;
+			expected[exp_len++] = 0x02;
+			memcpy(expected + exp_len, client_path_ree_item + 4, 4);
+			exp_len += 4;
+		}
+	} else {
+		Do_ADBG_Log("client path ends at \"ree\"");
+	}
+	ADBG_EXPECT_BUFFER(c, expected, exp_len, path, path_len);
+out_subcase:
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "gpd.client.path of a TA client");
+	path_len = sizeof(path);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		client_path(&session, TA_OS_TEST_CMD_CLIENT_PATH_TA2TA, path,
+			    &path_len)))
+		goto out;
+
+	snprintf(name, sizeof(name),
+		 "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		 u->timeLow, u->timeMid, u->timeHiAndVersion,
+		 u->clockSeqAndNode[0], u->clockSeqAndNode[1],
+		 u->clockSeqAndNode[2], u->clockSeqAndNode[3],
+		 u->clockSeqAndNode[4], u->clockSeqAndNode[5],
+		 u->clockSeqAndNode[6], u->clockSeqAndNode[7]);
+	exp_len = 0;
+	expected[exp_len++] = 0x82;
+	memcpy(expected + exp_len, client_path_tee_item,
+	       sizeof(client_path_tee_item));
+	exp_len += sizeof(client_path_tee_item);
+	expected[exp_len++] = 0xa3;
+	expected[exp_len++] = 0x00;
+	expected[exp_len++] = 0x00;
+	expected[exp_len++] = 0x01;
+	expected[exp_len++] = 0x78;
+	expected[exp_len++] = strlen(name);
+	memcpy(expected + exp_len, name, strlen(name));
+	exp_len += strlen(name);
+	expected[exp_len++] = 0x02;
+	memcpy(expected + exp_len, client_path_tee_item + 4, 9);
+	exp_len += 9;
+	ADBG_EXPECT_BUFFER(c, expected, exp_len, path, path_len);
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 1049, xtest_tee_test_1049,
+		 "Test the GP v1.4 client path properties");

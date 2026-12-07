@@ -30,6 +30,9 @@ TEE_Result ta_entry_call_lib_dl(uint32_t param_types, TEE_Param params[4]);
 TEE_Result ta_entry_call_lib_dl_panic(uint32_t param_types, TEE_Param params[4]);
 TEE_Result ta_entry_get_global_var(uint32_t param_types, TEE_Param params[4]);
 TEE_Result ta_entry_client_identity(uint32_t param_types, TEE_Param params[4]);
+TEE_Result ta_entry_client_path(uint32_t param_types, TEE_Param params[4]);
+TEE_Result ta_entry_client_path_ta2ta(uint32_t param_types,
+				      TEE_Param params[4]);
 TEE_Result ta_entry_tls_test_main(void);
 TEE_Result ta_entry_tls_test_shlib(void);
 TEE_Result ta_entry_dl_phdr(void);

@@ -347,6 +347,10 @@ static TEE_Result print_properties(TEE_PropSetHandle h,
 					   !strcmp("gpd.tee.implementationStackHash",
 						   nbuf)) {
 					/* test_implementation_stack() checks */
+				} else if (!strcmp("gpd.client.path", nbuf) ||
+					   !strcmp("gpd.client.pathHash",
+						   nbuf)) {
+					/* regression 1049 checks */
 				} else {
 					EMSG("Unexpected property \"%s\"", nbuf);
 					TEE_Panic(0);
@@ -690,6 +694,8 @@ static TEE_Result test_properties(void)
 		{"gpd.ta.version", P_TYPE_STRING},
 		{"gpd.ta.description", P_TYPE_STRING},
 		{"gpd.client.identity", P_TYPE_IDENTITY},
+		{"gpd.client.path", P_TYPE_BINARY_BLOCK},
+		{"gpd.client.pathHash", P_TYPE_BINARY_BLOCK},
 		{"gpd.tee.apiversion", P_TYPE_STRING},
 		{"gpd.tee.description", P_TYPE_STRING},
 		{"gpd.tee.name", P_TYPE_STRING},
@@ -1748,6 +1754,112 @@ TEE_Result ta_entry_client_identity(uint32_t param_types, TEE_Param params[4])
 	params[1].memref.size = sizeof(TEE_UUID);
 
 	return res;
+}
+
+/*
+ * gpd.client.path in params[0], after checking that gpd.client.pathHash is
+ * its SHA-256
+ */
+TEE_Result ta_entry_client_path(uint32_t param_types, TEE_Param params[4])
+{
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint8_t path[128] = { };
+	size_t path_len = sizeof(path);
+	uint8_t hash[32] = { };
+	size_t hash_len = sizeof(hash);
+	uint8_t digest[32] = { };
+	size_t digest_len = sizeof(digest);
+
+	if (param_types != TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_OUTPUT,
+					   TEE_PARAM_TYPE_NONE,
+					   TEE_PARAM_TYPE_NONE,
+					   TEE_PARAM_TYPE_NONE))
+		return TEE_ERROR_BAD_PARAMETERS;
+
+	res = TEE_GetPropertyAsBinaryBlock(TEE_PROPSET_CURRENT_CLIENT,
+					   "gpd.client.path", path, &path_len);
+	if (res) {
+		EMSG("gpd.client.path: %#"PRIx32, res);
+		return res;
+	}
+
+	res = TEE_GetPropertyAsBinaryBlock(TEE_PROPSET_CURRENT_CLIENT,
+					   "gpd.client.pathHash", hash,
+					   &hash_len);
+	if (res) {
+		EMSG("gpd.client.pathHash: %#"PRIx32, res);
+		return res;
+	}
+
+	res = TEE_AllocateOperation(&op, TEE_ALG_SHA256, TEE_MODE_DIGEST, 0);
+	if (res)
+		return res;
+	res = TEE_DigestDoFinal(op, path, path_len, digest, &digest_len);
+	TEE_FreeOperation(op);
+	if (res)
+		return res;
+
+	if (hash_len != digest_len || TEE_MemCompare(hash, digest, hash_len)) {
+		EMSG("gpd.client.pathHash: not the SHA-256 of the path");
+		return TEE_ERROR_GENERIC;
+	}
+
+	if (params[0].memref.size < path_len) {
+		params[0].memref.size = path_len;
+		return TEE_ERROR_SHORT_BUFFER;
+	}
+	TEE_MemMove(params[0].memref.buffer, path, path_len);
+	params[0].memref.size = path_len;
+
+	return TEE_SUCCESS;
+}
+
+/* The gpd.client.path another instance of this TA sees for this one */
+TEE_Result ta_entry_client_path_ta2ta(uint32_t param_types,
+				      TEE_Param params[4])
+{
+	static const TEE_UUID os_test_uuid = TA_OS_TEST_UUID;
+	TEE_TASessionHandle sess = TEE_HANDLE_NULL;
+	TEE_Result res = TEE_ERROR_GENERIC;
+	uint32_t ret_orig = 0;
+	TEE_Param l_params[4] = { };
+	uint8_t path[128] = { };
+
+	if (param_types != TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_OUTPUT,
+					   TEE_PARAM_TYPE_NONE,
+					   TEE_PARAM_TYPE_NONE,
+					   TEE_PARAM_TYPE_NONE))
+		return TEE_ERROR_BAD_PARAMETERS;
+
+	res = TEE_OpenTASession(&os_test_uuid, TEE_TIMEOUT_INFINITE, 0, NULL,
+				&sess, &ret_orig);
+	if (res) {
+		EMSG("TEE_OpenTASession(): %#"PRIx32, res);
+		return res;
+	}
+
+	l_params[0].memref.buffer = path;
+	l_params[0].memref.size = sizeof(path);
+	res = TEE_InvokeTACommand(sess, TEE_TIMEOUT_INFINITE,
+				  TA_OS_TEST_CMD_CLIENT_PATH,
+				  TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_OUTPUT,
+						  TEE_PARAM_TYPE_NONE,
+						  TEE_PARAM_TYPE_NONE,
+						  TEE_PARAM_TYPE_NONE),
+				  l_params, &ret_orig);
+	TEE_CloseTASession(sess);
+	if (res)
+		return res;
+
+	if (params[0].memref.size < l_params[0].memref.size) {
+		params[0].memref.size = l_params[0].memref.size;
+		return TEE_ERROR_SHORT_BUFFER;
+	}
+	TEE_MemMove(params[0].memref.buffer, path, l_params[0].memref.size);
+	params[0].memref.size = l_params[0].memref.size;
+
+	return TEE_SUCCESS;
 }
 
 #if defined(WITH_TLS_TESTS)

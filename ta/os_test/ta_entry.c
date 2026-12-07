@@ -122,6 +122,12 @@ TEE_Result TA_InvokeCommandEntryPoint(void *pSessionContext,
 	case TA_OS_TEST_CMD_CLIENT_IDENTITY:
 		return ta_entry_client_identity(nParamTypes, pParams);
 
+	case TA_OS_TEST_CMD_CLIENT_PATH:
+		return ta_entry_client_path(nParamTypes, pParams);
+
+	case TA_OS_TEST_CMD_CLIENT_PATH_TA2TA:
+		return ta_entry_client_path_ta2ta(nParamTypes, pParams);
+
 	case TA_OS_TEST_CMD_TLS_TEST_MAIN:
 		return ta_entry_tls_test_main();
 
