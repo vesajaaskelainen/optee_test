@@ -20255,3 +20255,799 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1062, xtest_pkcs11_test_1062,
 		 "PKCS11: RSA keys up to the TEE core's limit (8192 bits)");
+
+/*
+ * PKCS#11 v3.2 section 6.16, AES key wrap of NIST SP 800-38F:
+ * CKM_AES_KEY_WRAP (RFC 3394), CKM_AES_KEY_WRAP_KWP (RFC 5649) and
+ * CKM_AES_KEY_WRAP_PKCS7. The RFC vectors, and the custom initial values
+ * checked with OpenSSL's AES wrap ciphers.
+ */
+static const uint8_t aes_kw_key128[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+};
+
+static const uint8_t aes_kw_key192[] = {
+	0x58, 0x40, 0xdf, 0x6e, 0x29, 0xb0, 0x2a, 0xf1,
+	0xab, 0x49, 0x3b, 0x70, 0x5b, 0xf1, 0x6e, 0xa1,
+	0xae, 0x83, 0x38, 0xf4, 0xdc, 0xc1, 0x76, 0xa8,
+};
+
+static const uint8_t aes_kw_key256[] = {
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+	0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+};
+
+static const uint8_t aes_kw_iv8[] = {
+	0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+};
+
+static const uint8_t aes_kw_iv4[] = {
+	0x01, 0x02, 0x03, 0x04,
+};
+
+static const uint8_t aes_kw_data7[] = {
+	0x46, 0x6f, 0x72, 0x50, 0x61, 0x73, 0x69,
+};
+
+static const uint8_t aes_kw_data9[] = {
+	0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+	0x88,
+};
+
+static const uint8_t aes_kw_data13[] = {
+	0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+	0x28, 0x29, 0x2a, 0x2b, 0x2c,
+};
+
+static const uint8_t aes_kw_data16[] = {
+	0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+	0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+};
+
+static const uint8_t aes_kw_data20[] = {
+	0xc3, 0x7b, 0x7e, 0x64, 0x92, 0x58, 0x43, 0x40,
+	0xbe, 0xd1, 0x22, 0x07, 0x80, 0x89, 0x41, 0x15,
+	0x50, 0x68, 0xf7, 0x38,
+};
+
+static const uint8_t aes_kw_data24[] = {
+	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+	0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+	0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+};
+
+static const uint8_t aes_kw_data32[] = {
+	0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+	0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+	0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+	0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+};
+
+static const uint8_t aes_kw_kw_rfc3394_4_1[] = {
+	0x1f, 0xa6, 0x8b, 0x0a, 0x81, 0x12, 0xb4, 0x47,
+	0xae, 0xf3, 0x4b, 0xd8, 0xfb, 0x5a, 0x7b, 0x82,
+	0x9d, 0x3e, 0x86, 0x23, 0x71, 0xd2, 0xcf, 0xe5,
+};
+
+static const uint8_t aes_kw_kw_rfc3394_4_6[] = {
+	0x28, 0xc9, 0xf4, 0x04, 0xc4, 0xb8, 0x10, 0xf4,
+	0xcb, 0xcc, 0xb3, 0x5c, 0xfb, 0x87, 0xf8, 0x26,
+	0x3f, 0x57, 0x86, 0xe2, 0xd8, 0x0e, 0xd3, 0x26,
+	0xcb, 0xc7, 0xf0, 0xe7, 0x1a, 0x99, 0xf4, 0x3b,
+	0xfb, 0x98, 0x8b, 0x9b, 0x7a, 0x02, 0xdd, 0x21,
+};
+
+static const uint8_t aes_kw_kw_iv[] = {
+	0x53, 0x9c, 0xce, 0x6d, 0xfd, 0x9d, 0xb4, 0x5b,
+	0xe5, 0x9c, 0x3e, 0x44, 0x67, 0x1e, 0x4e, 0x8b,
+	0x46, 0x9e, 0x78, 0x38, 0x24, 0xb2, 0x7b, 0x9f,
+	0xeb, 0x13, 0xe0, 0xa0, 0x52, 0xc9, 0x6d, 0xc1,
+};
+
+static const uint8_t aes_kw_kwp_rfc5649_20[] = {
+	0x13, 0x8b, 0xde, 0xaa, 0x9b, 0x8f, 0xa7, 0xfc,
+	0x61, 0xf9, 0x77, 0x42, 0xe7, 0x22, 0x48, 0xee,
+	0x5a, 0xe6, 0xae, 0x53, 0x60, 0xd1, 0xae, 0x6a,
+	0x5f, 0x54, 0xf3, 0x73, 0xfa, 0x54, 0x3b, 0x6a,
+};
+
+static const uint8_t aes_kw_kwp_rfc5649_7[] = {
+	0xaf, 0xbe, 0xb0, 0xf0, 0x7d, 0xfb, 0xf5, 0x41,
+	0x92, 0x00, 0xf2, 0xcc, 0xb5, 0x0b, 0xb2, 0x4f,
+};
+
+static const uint8_t aes_kw_kwp_iv[] = {
+	0x05, 0xe6, 0xa5, 0xe6, 0xa0, 0xb1, 0xb2, 0x79,
+	0xcb, 0x0d, 0x58, 0x45, 0xd9, 0x13, 0x19, 0x47,
+	0x9b, 0x47, 0x38, 0x99, 0x4a, 0x6e, 0xe5, 0xd9,
+};
+
+static const uint8_t aes_kw_pkcs7_13[] = {
+	0x06, 0xd6, 0x94, 0x1c, 0xc8, 0x14, 0x5a, 0xe5,
+	0x97, 0x18, 0x5f, 0x7a, 0xd8, 0xf2, 0xde, 0x80,
+	0x95, 0x3b, 0xce, 0x90, 0xb0, 0x2d, 0x5f, 0x40,
+};
+
+static const uint8_t aes_kw_pkcs7_16[] = {
+	0x34, 0x26, 0xb1, 0x38, 0x62, 0xb5, 0xbf, 0x25,
+	0xad, 0xf3, 0xf8, 0xc8, 0xf7, 0x4b, 0x35, 0xf8,
+	0x18, 0x29, 0x22, 0x4d, 0x8e, 0x74, 0x6e, 0xb7,
+	0xc5, 0xda, 0xba, 0xc1, 0xd4, 0x72, 0xe2, 0x14,
+};
+
+static const uint8_t aes_kw_kw_wrap_20[] = {
+	0x7e, 0xad, 0x59, 0xb4, 0x76, 0xb3, 0x1c, 0xf9,
+	0x28, 0x1d, 0x26, 0xe6, 0xd5, 0x1b, 0x31, 0xef,
+	0x0c, 0x66, 0x6f, 0xae, 0x93, 0x15, 0xa1, 0x82,
+	0x2f, 0x38, 0xea, 0x98, 0x0c, 0xc9, 0xd6, 0xc9,
+};
+
+struct aes_kw_kat {
+	const char *name;
+	CK_MECHANISM_TYPE mech;
+	const uint8_t *key;
+	size_t key_len;
+	const uint8_t *iv;
+	size_t iv_len;
+	const uint8_t *data;
+	size_t data_len;
+	const uint8_t *wrapped;
+	size_t wrapped_len;
+};
+
+#define AES_KW_KAT(_name, _mech, _key, _iv, _iv_len, _data, _wrapped) { \
+		.name = (_name), .mech = (_mech), \
+		.key = (_key), .key_len = sizeof(_key), \
+		.iv = (_iv), .iv_len = (_iv_len), \
+		.data = (_data), .data_len = sizeof(_data), \
+		.wrapped = (_wrapped), .wrapped_len = sizeof(_wrapped), \
+	}
+
+static const struct aes_kw_kat aes_kw_kats[] = {
+	AES_KW_KAT("KW RFC 3394 4.1", CKM_AES_KEY_WRAP, aes_kw_key128, NULL,
+		   0, aes_kw_data16, aes_kw_kw_rfc3394_4_1),
+	AES_KW_KAT("KW RFC 3394 4.6", CKM_AES_KEY_WRAP, aes_kw_key256, NULL,
+		   0, aes_kw_data32, aes_kw_kw_rfc3394_4_6),
+	AES_KW_KAT("KW initial value", CKM_AES_KEY_WRAP, aes_kw_key128,
+		   aes_kw_iv8, sizeof(aes_kw_iv8), aes_kw_data24,
+		   aes_kw_kw_iv),
+	AES_KW_KAT("KWP RFC 5649 20 bytes", CKM_AES_KEY_WRAP_KWP,
+		   aes_kw_key192, NULL, 0, aes_kw_data20,
+		   aes_kw_kwp_rfc5649_20),
+	AES_KW_KAT("KWP RFC 5649 7 bytes", CKM_AES_KEY_WRAP_KWP,
+		   aes_kw_key192, NULL, 0, aes_kw_data7,
+		   aes_kw_kwp_rfc5649_7),
+	AES_KW_KAT("KWP initial value", CKM_AES_KEY_WRAP_KWP, aes_kw_key128,
+		   aes_kw_iv4, sizeof(aes_kw_iv4), aes_kw_data9,
+		   aes_kw_kwp_iv),
+	AES_KW_KAT("PKCS #7 13 bytes", CKM_AES_KEY_WRAP_PKCS7, aes_kw_key256,
+		   NULL, 0, aes_kw_data13, aes_kw_pkcs7_13),
+	AES_KW_KAT("PKCS #7 16 bytes", CKM_AES_KEY_WRAP_PKCS7, aes_kw_key256,
+		   NULL, 0, aes_kw_data16, aes_kw_pkcs7_16),
+};
+
+/* An AES key for encryption, or for wrapping if @wrap */
+static CK_RV aes_kw_import_key(CK_SESSION_HANDLE session, const uint8_t *key,
+			       size_t key_len, bool wrap,
+			       CK_OBJECT_HANDLE *handle)
+{
+	CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+	CK_KEY_TYPE key_type = CKK_AES;
+	CK_BBOOL cipher = wrap ? CK_FALSE : CK_TRUE;
+	CK_BBOOL wrapping = wrap ? CK_TRUE : CK_FALSE;
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &key_class, sizeof(key_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_ENCRYPT, &cipher, sizeof(cipher) },
+		{ CKA_DECRYPT, &cipher, sizeof(cipher) },
+		{ CKA_WRAP, &wrapping, sizeof(wrapping) },
+		{ CKA_UNWRAP, &wrapping, sizeof(wrapping) },
+		{ CKA_VALUE, (CK_VOID_PTR)key, key_len },
+	};
+
+	return C_CreateObject(session, attrs, ARRAY_SIZE(attrs), handle);
+}
+
+/* A secret key that can be wrapped and read back */
+static CK_RV aes_kw_import_secret(CK_SESSION_HANDLE session,
+				  CK_KEY_TYPE key_type, const uint8_t *value,
+				  size_t value_len, CK_OBJECT_HANDLE *handle)
+{
+	CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &key_class, sizeof(key_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_VALUE, (CK_VOID_PTR)value, value_len },
+	};
+
+	return C_CreateObject(session, attrs, ARRAY_SIZE(attrs), handle);
+}
+
+/*
+ * Unwrap a readable secret key of @key_type, of @value_len bytes in the
+ * template unless 0, and compare its value with @expect
+ */
+static CK_RV aes_kw_unwrap_secret(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				  CK_MECHANISM_PTR mech,
+				  CK_OBJECT_HANDLE unwrapping_key,
+				  const uint8_t *wrapped, size_t wrapped_len,
+				  CK_KEY_TYPE key_type, CK_ULONG value_len,
+				  const uint8_t *expect, size_t expect_len)
+{
+	CK_OBJECT_CLASS key_class = CKO_SECRET_KEY;
+	CK_ATTRIBUTE attrs[] = {
+		{ CKA_CLASS, &key_class, sizeof(key_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_VALUE_LEN, &value_len, sizeof(value_len) },
+	};
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	uint8_t value[64] = { };
+	CK_ULONG len = sizeof(value);
+	CK_ULONG attr_count = ARRAY_SIZE(attrs);
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	if (!value_len)
+		attr_count--;
+
+	rv = C_UnwrapKey(session, mech, unwrapping_key, (CK_BYTE_PTR)wrapped,
+			 wrapped_len, attrs, attr_count, &key);
+	if (rv || !expect)
+		return rv;
+
+	rv = get_attr(session, key, CKA_VALUE, value, &len);
+	if (ADBG_EXPECT_CK_OK(c, rv))
+		ADBG_EXPECT_BUFFER(c, expect, expect_len, value, len);
+
+	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+
+	return rv;
+}
+
+static void aes_kw_test_kats(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	const struct aes_kw_kat *kat = NULL;
+	CK_OBJECT_HANDLE key = CK_INVALID_HANDLE;
+	CK_MECHANISM mech = { };
+	uint8_t out[64] = { };
+	CK_ULONG out_len = 0;
+	size_t n = 0;
+
+	for (n = 0; n < ARRAY_SIZE(aes_kw_kats); n++) {
+		kat = aes_kw_kats + n;
+		Do_ADBG_BeginSubCase(c, "AES key wrap: %s", kat->name);
+
+		if (!ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, kat->key,
+							    kat->key_len,
+							    false, &key)))
+			goto next;
+
+		mech.mechanism = kat->mech;
+		mech.pParameter = (CK_VOID_PTR)kat->iv;
+		mech.ulParameterLen = kat->iv_len;
+
+		/* The size, then the wrapped data */
+		out_len = 0;
+		if (!ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &mech, key)) ||
+		    !ADBG_EXPECT_CK_OK(c, C_Encrypt(session,
+						    (CK_BYTE_PTR)kat->data,
+						    kat->data_len, NULL,
+						    &out_len)) ||
+		    !ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==,
+						  kat->wrapped_len) ||
+		    !ADBG_EXPECT_CK_OK(c, C_Encrypt(session,
+						    (CK_BYTE_PTR)kat->data,
+						    kat->data_len, out,
+						    &out_len)) ||
+		    !ADBG_EXPECT_BUFFER(c, kat->wrapped, kat->wrapped_len,
+					out, out_len))
+			goto next;
+
+		/* A short buffer gets the exact size of the data */
+		out_len = kat->data_len - 1;
+		if (!ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &mech, key)) ||
+		    !ADBG_EXPECT_CK_RESULT(c, CKR_BUFFER_TOO_SMALL,
+					   C_Decrypt(session,
+						     (CK_BYTE_PTR)kat->wrapped,
+						     kat->wrapped_len, out,
+						     &out_len)) ||
+		    !ADBG_EXPECT_COMPARE_UNSIGNED(c, out_len, ==,
+						  kat->data_len))
+			goto next;
+
+		out_len = sizeof(out);
+		if (ADBG_EXPECT_CK_OK(c, C_Decrypt(session,
+						   (CK_BYTE_PTR)kat->wrapped,
+						   kat->wrapped_len, out,
+						   &out_len)))
+			ADBG_EXPECT_BUFFER(c, kat->data, kat->data_len, out,
+					   out_len);
+next:
+		if (key != CK_INVALID_HANDLE)
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key));
+		key = CK_INVALID_HANDLE;
+		Do_ADBG_EndSubCase(c, NULL);
+	}
+}
+
+static CK_RV aes_kw_encrypt(CK_SESSION_HANDLE session, CK_MECHANISM_PTR mech,
+			    CK_OBJECT_HANDLE key, const uint8_t *in,
+			    size_t in_len)
+{
+	uint8_t out[64] = { };
+	CK_ULONG out_len = sizeof(out);
+	CK_RV rv = C_EncryptInit(session, mech, key);
+
+	if (rv)
+		return rv;
+
+	return C_Encrypt(session, (CK_BYTE_PTR)in, in_len, out, &out_len);
+}
+
+static CK_RV aes_kw_decrypt(CK_SESSION_HANDLE session, CK_MECHANISM_PTR mech,
+			    CK_OBJECT_HANDLE key, const uint8_t *in,
+			    size_t in_len)
+{
+	uint8_t out[64] = { };
+	CK_ULONG out_len = sizeof(out);
+	CK_RV rv = C_DecryptInit(session, mech, key);
+
+	if (rv)
+		return rv;
+
+	return C_Decrypt(session, (CK_BYTE_PTR)in, in_len, out, &out_len);
+}
+
+static void aes_kw_test_refused(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_MECHANISM kw = { CKM_AES_KEY_WRAP, NULL, 0 };
+	CK_MECHANISM kwp = { CKM_AES_KEY_WRAP_KWP, NULL, 0 };
+	CK_MECHANISM pkcs7 = { CKM_AES_KEY_WRAP_PKCS7, NULL, 0 };
+	CK_MECHANISM kw_iv = {
+		CKM_AES_KEY_WRAP, (CK_VOID_PTR)aes_kw_iv4, sizeof(aes_kw_iv4)
+	};
+	CK_MECHANISM kwp_iv = {
+		CKM_AES_KEY_WRAP_KWP, (CK_VOID_PTR)aes_kw_iv8,
+		sizeof(aes_kw_iv8)
+	};
+	CK_OBJECT_HANDLE key128 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key192 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE key256 = CK_INVALID_HANDLE;
+	uint8_t bad[sizeof(aes_kw_kw_rfc3394_4_1)] = { };
+	uint8_t bad_kwp[sizeof(aes_kw_kwp_rfc5649_20)] = { };
+	uint8_t bad_pkcs7[sizeof(aes_kw_pkcs7_13)] = { };
+	uint8_t out[64] = { };
+	CK_ULONG out_len = sizeof(out);
+
+	Do_ADBG_BeginSubCase(c, "AES key wrap: refused lengths, data, values");
+
+	if (!ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key128,
+						    sizeof(aes_kw_key128),
+						    false, &key128)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key192,
+						    sizeof(aes_kw_key192),
+						    false, &key192)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key256,
+						    sizeof(aes_kw_key256),
+						    false, &key256)))
+		goto out;
+
+	/* KW: whole semiblocks, at least 2; KWP 1 byte; PKCS #7 8 bytes */
+	ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+			      aes_kw_encrypt(session, &kw, key128,
+					     aes_kw_data20, 12));
+	ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+			      aes_kw_encrypt(session, &kw, key128,
+					     aes_kw_data20, 8));
+	ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+			      aes_kw_encrypt(session, &kwp, key128,
+					     aes_kw_data20, 0));
+	ADBG_EXPECT_CK_RESULT(c, CKR_DATA_LEN_RANGE,
+			      aes_kw_encrypt(session, &pkcs7, key128,
+					     aes_kw_data20, 7));
+
+	/* Wrapped data of whole semiblocks, 3 for KW, 2 for KWP */
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+			      aes_kw_decrypt(session, &kw, key128,
+					     aes_kw_kw_rfc3394_4_1,
+					     sizeof(aes_kw_kw_rfc3394_4_1) - 1));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+			      aes_kw_decrypt(session, &kw, key128,
+					     aes_kw_kw_rfc3394_4_1, 16));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_LEN_RANGE,
+			      aes_kw_decrypt(session, &kwp, key192,
+					     aes_kw_kwp_rfc5649_7, 8));
+
+	/* A changed bit, or another initial value, fails the check */
+	memcpy(bad, aes_kw_kw_rfc3394_4_1, sizeof(bad));
+	bad[sizeof(bad) - 1] ^= 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &kw, key128, bad,
+					     sizeof(bad)));
+	memcpy(bad_kwp, aes_kw_kwp_rfc5649_20, sizeof(bad_kwp));
+	bad_kwp[0] ^= 0x80;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &kwp, key192, bad_kwp,
+					     sizeof(bad_kwp)));
+	memcpy(bad_pkcs7, aes_kw_pkcs7_13, sizeof(bad_pkcs7));
+	bad_pkcs7[8] ^= 4;
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &pkcs7, key256, bad_pkcs7,
+					     sizeof(bad_pkcs7)));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &kw, key128,
+					     aes_kw_kw_iv,
+					     sizeof(aes_kw_kw_iv)));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &kwp, key128,
+					     aes_kw_kwp_iv,
+					     sizeof(aes_kw_kwp_iv)));
+
+	/* PKCS #7 padding bytes that are not the padding length */
+	ADBG_EXPECT_CK_RESULT(c, CKR_ENCRYPTED_DATA_INVALID,
+			      aes_kw_decrypt(session, &pkcs7, key256,
+					     aes_kw_kw_rfc3394_4_6,
+					     sizeof(aes_kw_kw_rfc3394_4_6)));
+
+	/* An initial value of 8 bytes, of 4 for KWP */
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &kw_iv, key128));
+	ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_PARAM_INVALID,
+			      C_EncryptInit(session, &kwp_iv, key128));
+
+	/* Single part only */
+	if (ADBG_EXPECT_CK_OK(c, C_EncryptInit(session, &kw, key128)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
+				      C_EncryptUpdate(session,
+						      (CK_BYTE_PTR)aes_kw_data16,
+						      sizeof(aes_kw_data16),
+						      out, &out_len));
+	out_len = sizeof(out);
+	if (ADBG_EXPECT_CK_OK(c, C_DecryptInit(session, &kwp, key192)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_MECHANISM_INVALID,
+				      C_DecryptFinal(session, out, &out_len));
+
+	/* The operations ended: they start again */
+	ADBG_EXPECT_CK_OK(c, aes_kw_encrypt(session, &kw, key128,
+					    aes_kw_data16,
+					    sizeof(aes_kw_data16)));
+	ADBG_EXPECT_CK_OK(c, aes_kw_decrypt(session, &kwp, key192,
+					    aes_kw_kwp_rfc5649_7,
+					    sizeof(aes_kw_kwp_rfc5649_7)));
+out:
+	if (key128 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key128));
+	if (key192 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key192));
+	if (key256 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, key256));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void aes_kw_test_wrap_secret(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+	CK_MECHANISM kw = { CKM_AES_KEY_WRAP, NULL, 0 };
+	CK_MECHANISM kwp = { CKM_AES_KEY_WRAP_KWP, NULL, 0 };
+	CK_MECHANISM pkcs7 = { CKM_AES_KEY_WRAP_PKCS7, NULL, 0 };
+	CK_OBJECT_HANDLE kek128 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE kek192 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE kek256 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE secret20 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE secret24 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE secret7 = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE aes16 = CK_INVALID_HANDLE;
+	uint8_t padded20[24] = { };
+	uint8_t wrapped[64] = { };
+	uint8_t wrapped24[32] = { };
+	CK_ULONG wrapped_len = 0;
+	CK_ULONG wrapped24_len = sizeof(wrapped24);
+
+	Do_ADBG_BeginSubCase(c, "AES key wrap: wrap and unwrap secret keys");
+
+	if (!ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key128,
+						    sizeof(aes_kw_key128),
+						    true, &kek128)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key192,
+						    sizeof(aes_kw_key192),
+						    true, &kek192)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key256,
+						    sizeof(aes_kw_key256),
+						    true, &kek256)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_secret(session,
+						       CKK_GENERIC_SECRET,
+						       aes_kw_data20,
+						       sizeof(aes_kw_data20),
+						       &secret20)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_secret(session,
+						       CKK_GENERIC_SECRET,
+						       aes_kw_data24,
+						       sizeof(aes_kw_data24),
+						       &secret24)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_secret(session,
+						       CKK_GENERIC_SECRET,
+						       aes_kw_data7,
+						       sizeof(aes_kw_data7),
+						       &secret7)) ||
+	    !ADBG_EXPECT_CK_OK(c, aes_kw_import_secret(session, CKK_AES,
+						       aes_kw_data16,
+						       sizeof(aes_kw_data16),
+						       &aes16)))
+		goto out;
+
+	/* KW pads a 20-byte key with zeros: the size, then the key */
+	wrapped_len = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &kw, kek128, secret20,
+					    NULL, &wrapped_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, wrapped_len, ==,
+					  sizeof(aes_kw_kw_wrap_20)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &kw, kek128, secret20,
+					    wrapped, &wrapped_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, aes_kw_kw_wrap_20,
+				sizeof(aes_kw_kw_wrap_20), wrapped,
+				wrapped_len))
+		goto out;
+
+	/* Cut to CKA_VALUE_LEN, else whole */
+	memcpy(padded20, aes_kw_data20, sizeof(aes_kw_data20));
+	ADBG_EXPECT_CK_OK(c, aes_kw_unwrap_secret(c, session, &kw, kek128,
+						  wrapped, wrapped_len,
+						  CKK_GENERIC_SECRET, 20,
+						  aes_kw_data20,
+						  sizeof(aes_kw_data20)));
+	ADBG_EXPECT_CK_OK(c, aes_kw_unwrap_secret(c, session, &kw, kek128,
+						  wrapped, wrapped_len,
+						  CKK_GENERIC_SECRET, 0,
+						  padded20, sizeof(padded20)));
+
+	/* No more than 7 bytes cut, nor more than the data */
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      aes_kw_unwrap_secret(c, session, &kw, kek128,
+						   wrapped, wrapped_len,
+						   CKK_GENERIC_SECRET, 16,
+						   NULL, 0));
+	ADBG_EXPECT_CK_RESULT(c, CKR_TEMPLATE_INCONSISTENT,
+			      aes_kw_unwrap_secret(c, session, &kw, kek128,
+						   wrapped, wrapped_len,
+						   CKK_GENERIC_SECRET, 25,
+						   NULL, 0));
+
+	/* The bytes cut must be the zeros of the padding */
+	if (ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &kw, kek128, secret24,
+					   wrapped24, &wrapped24_len)))
+		ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID,
+				      aes_kw_unwrap_secret(c, session, &kw,
+							   kek128, wrapped24,
+							   wrapped24_len,
+							   CKK_GENERIC_SECRET,
+							   20, NULL, 0));
+
+	/* Changed, cut short */
+	wrapped[3] ^= 1;
+	ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID,
+			      aes_kw_unwrap_secret(c, session, &kw, kek128,
+						   wrapped, wrapped_len,
+						   CKK_GENERIC_SECRET, 20,
+						   NULL, 0));
+	ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_LEN_RANGE,
+			      aes_kw_unwrap_secret(c, session, &kw, kek128,
+						   aes_kw_kw_wrap_20,
+						   sizeof(aes_kw_kw_wrap_20) - 1,
+						   CKK_GENERIC_SECRET, 20,
+						   NULL, 0));
+
+	/* KW wraps two semiblocks or more */
+	wrapped_len = sizeof(wrapped);
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_SIZE_RANGE,
+			      C_WrapKey(session, &kw, kek128, secret7, wrapped,
+					&wrapped_len));
+
+	/* KWP: RFC 5649 section 6, the length restored */
+	wrapped_len = sizeof(wrapped);
+	if (ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &kwp, kek192, secret20,
+					   wrapped, &wrapped_len)) &&
+	    ADBG_EXPECT_BUFFER(c, aes_kw_kwp_rfc5649_20,
+			       sizeof(aes_kw_kwp_rfc5649_20), wrapped,
+			       wrapped_len))
+		ADBG_EXPECT_CK_OK(c,
+				  aes_kw_unwrap_secret(c, session, &kwp,
+						       kek192, wrapped,
+						       wrapped_len,
+						       CKK_GENERIC_SECRET, 0,
+						       aes_kw_data20,
+						       sizeof(aes_kw_data20)));
+
+	wrapped_len = sizeof(wrapped);
+	if (ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &kwp, kek192, secret7,
+					   wrapped, &wrapped_len)) &&
+	    ADBG_EXPECT_BUFFER(c, aes_kw_kwp_rfc5649_7,
+			       sizeof(aes_kw_kwp_rfc5649_7), wrapped,
+			       wrapped_len)) {
+		ADBG_EXPECT_CK_OK(c,
+				  aes_kw_unwrap_secret(c, session, &kwp,
+						       kek192, wrapped,
+						       wrapped_len,
+						       CKK_GENERIC_SECRET, 0,
+						       aes_kw_data7,
+						       sizeof(aes_kw_data7)));
+		wrapped[15] ^= 1;
+		ADBG_EXPECT_CK_RESULT(c, CKR_WRAPPED_KEY_INVALID,
+				      aes_kw_unwrap_secret(c, session, &kwp,
+							   kek192, wrapped,
+							   wrapped_len,
+							   CKK_GENERIC_SECRET,
+							   0, NULL, 0));
+	}
+
+	/* PKCS #7: an AES key, and a key too short to pad to 2 semiblocks */
+	wrapped_len = sizeof(wrapped);
+	if (ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &pkcs7, kek256, aes16,
+					   wrapped, &wrapped_len)) &&
+	    ADBG_EXPECT_BUFFER(c, aes_kw_pkcs7_16, sizeof(aes_kw_pkcs7_16),
+			       wrapped, wrapped_len))
+		ADBG_EXPECT_CK_OK(c,
+				  aes_kw_unwrap_secret(c, session, &pkcs7,
+						       kek256, wrapped,
+						       wrapped_len, CKK_AES, 0,
+						       aes_kw_data16,
+						       sizeof(aes_kw_data16)));
+
+	wrapped_len = sizeof(wrapped);
+	ADBG_EXPECT_CK_RESULT(c, CKR_KEY_SIZE_RANGE,
+			      C_WrapKey(session, &pkcs7, kek256, secret7,
+					wrapped, &wrapped_len));
+out:
+	if (kek128 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, kek128));
+	if (kek192 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, kek192));
+	if (kek256 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, kek256));
+	if (secret20 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret20));
+	if (secret24 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret24));
+	if (secret7 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, secret7));
+	if (aes16 != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, aes16));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+/*
+ * An RSA private key, its DER encoding of 1193 bytes padded with 7 zeros
+ * by KW, and without padding by KWP
+ */
+static void aes_kw_test_wrap_rsa(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				 CK_MECHANISM_TYPE mech_type)
+{
+	CK_MECHANISM mech = { mech_type, NULL, 0 };
+	CK_OBJECT_CLASS priv_class = CKO_PRIVATE_KEY;
+	CK_KEY_TYPE key_type = CKK_RSA;
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+		{ CKA_MODULUS, (CK_VOID_PTR)ac_rsassa_vect2_modulus,
+		  sizeof(ac_rsassa_vect2_modulus) },
+		{ CKA_PUBLIC_EXPONENT, (CK_VOID_PTR)ac_rsassa_vect2_pub_exp,
+		  sizeof(ac_rsassa_vect2_pub_exp) },
+		{ CKA_PRIVATE_EXPONENT, (CK_VOID_PTR)ac_rsassa_vect2_priv_exp,
+		  sizeof(ac_rsassa_vect2_priv_exp) },
+		{ CKA_PRIME_1, (CK_VOID_PTR)ac_rsassa_vect2_prime1,
+		  sizeof(ac_rsassa_vect2_prime1) },
+		{ CKA_PRIME_2, (CK_VOID_PTR)ac_rsassa_vect2_prime2,
+		  sizeof(ac_rsassa_vect2_prime2) },
+	};
+	CK_ATTRIBUTE unwrap_attrs[] = {
+		{ CKA_CLASS, &priv_class, sizeof(priv_class) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+		{ CKA_SENSITIVE, &(CK_BBOOL) { CK_FALSE }, sizeof(CK_BBOOL) },
+	};
+	CK_OBJECT_HANDLE kek = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE unwrapped = CK_INVALID_HANDLE;
+	static uint8_t wrapped[1300];
+	static uint8_t value[512];
+	CK_ULONG wrapped_len = 0;
+	CK_ULONG len = 0;
+
+	Do_ADBG_BeginSubCase(c, "AES key wrap: RSA private key, %s",
+			     ckm2str(mech_type));
+
+	if (!ADBG_EXPECT_CK_OK(c, aes_kw_import_key(session, aes_kw_key256,
+						    sizeof(aes_kw_key256),
+						    true, &kek)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, priv_attrs,
+						 ARRAY_SIZE(priv_attrs),
+						 &priv)))
+		goto out;
+
+	/* 1193 bytes to 151 semiblocks, and the integrity check value */
+	wrapped_len = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &mech, kek, priv, NULL,
+					    &wrapped_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, wrapped_len, ==, 1208) ||
+	    !ADBG_EXPECT_CK_OK(c, C_WrapKey(session, &mech, kek, priv,
+					    wrapped, &wrapped_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, wrapped_len, ==, 1208) ||
+	    !ADBG_EXPECT_CK_OK(c, C_UnwrapKey(session, &mech, kek, wrapped,
+					      wrapped_len, unwrap_attrs,
+					      ARRAY_SIZE(unwrap_attrs),
+					      &unwrapped)))
+		goto out;
+
+	len = sizeof(value);
+	if (ADBG_EXPECT_CK_OK(c, get_attr(session, unwrapped, CKA_MODULUS,
+					  value, &len)))
+		ADBG_EXPECT_BUFFER(c, ac_rsassa_vect2_modulus,
+				   sizeof(ac_rsassa_vect2_modulus), value, len);
+	len = sizeof(value);
+	if (ADBG_EXPECT_CK_OK(c, get_attr(session, unwrapped,
+					  CKA_PRIVATE_EXPONENT, value, &len)))
+		ADBG_EXPECT_BUFFER(c, ac_rsassa_vect2_priv_exp,
+				   sizeof(ac_rsassa_vect2_priv_exp), value,
+				   len);
+out:
+	if (kek != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, kek));
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	if (unwrapped != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, unwrapped));
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_pkcs11_test_1063(ADBG_Case_t *c)
+{
+	static const CK_MECHANISM_TYPE mechas[] = {
+		CKM_AES_KEY_WRAP, CKM_AES_KEY_WRAP_KWP, CKM_AES_KEY_WRAP_PKCS7,
+	};
+	const CK_FLAGS flags = CKF_ENCRYPT | CKF_DECRYPT | CKF_WRAP |
+			       CKF_UNWRAP;
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	CK_SLOT_ID slot = 0;
+	size_t i = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "AES key wrap: mechanism info");
+	for (i = 0; i < ARRAY_SIZE(mechas); i++) {
+		if (!ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, mechas[i],
+							     &info)))
+			break;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & flags, ==, flags);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 16);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMaxKeySize, ==, 32);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	aes_kw_test_kats(c, session);
+	aes_kw_test_refused(c, session);
+	aes_kw_test_wrap_secret(c, session);
+	aes_kw_test_wrap_rsa(c, session, CKM_AES_KEY_WRAP);
+	aes_kw_test_wrap_rsa(c, session, CKM_AES_KEY_WRAP_KWP);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1063, xtest_pkcs11_test_1063,
+		 "PKCS11: AES key wrap (KW, KWP, PKCS #7)");
