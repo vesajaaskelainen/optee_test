@@ -14,6 +14,7 @@
 #include <openssl/x509.h>
 #endif
 #include <pkcs11.h>
+#include <pkcs11_optee.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -263,11 +264,12 @@ static void xtest_pkcs11_test_1001(ADBG_Case_t *c)
 		 *
 		 * - ulMaxSessionCount
 		 * - ulMaxRwSessionCount
-		 * - ulTotalPublicMemory
-		 * - ulFreePublicMemory
 		 *
 		 * Verify that CK_UNAVAILABLE_INFORMATION is correctly
 		 * translated (32 bit vs 64 bit difference).
+		 *
+		 * It reports the memory for objects as a fill level, the
+		 * same for public and private objects (see test 1067).
 		 */
 
 		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c,
@@ -279,12 +281,17 @@ static void xtest_pkcs11_test_1001(ADBG_Case_t *c)
 				CK_UNAVAILABLE_INFORMATION))
 			goto out;
 		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c,
-				token_info.ulTotalPublicMemory, ==,
-				CK_UNAVAILABLE_INFORMATION))
-			goto out;
-		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c,
-				token_info.ulFreePublicMemory, ==,
-				CK_UNAVAILABLE_INFORMATION))
+				token_info.ulTotalPublicMemory, !=,
+				CK_UNAVAILABLE_INFORMATION) ||
+		    !ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				token_info.ulFreePublicMemory, <=,
+				token_info.ulTotalPublicMemory) ||
+		    !ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				token_info.ulTotalPrivateMemory, ==,
+				token_info.ulTotalPublicMemory) ||
+		    !ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				token_info.ulFreePrivateMemory, ==,
+				token_info.ulFreePublicMemory))
 			goto out;
 
 		if (max_slot_id < slot)
@@ -21593,3 +21600,178 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1066, xtest_pkcs11_test_1066,
 		 "PKCS11: more token objects than the object cache holds");
+
+static bool get_stats(ADBG_Case_t *c, CK_OPTEE_FUNCTION_LIST_PTR fl,
+		      CK_SLOT_ID slot, CK_OPTEE_TOKEN_STATS *st)
+{
+	return ADBG_EXPECT_CK_OK(c, fl->C_OpteeGetTokenStats(slot, st));
+}
+
+static void xtest_pkcs11_test_1067(ADBG_Case_t *c)
+{
+	CK_UTF8CHAR itf_name[] = CKTEEC_VENDOR_INTERFACE_NAME;
+	CK_OBJECT_CLASS data_class = CKO_DATA;
+	CK_BBOOL t = CK_TRUE;
+	uint8_t value[CACHE_TEST_VALUE_SIZE] = { };
+	CK_ATTRIBUTE create[] = {
+		{ CKA_CLASS, &data_class, sizeof(data_class) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	CK_OBJECT_HANDLE obj[CACHE_TEST_OBJECTS] = { };
+	CK_OPTEE_FUNCTION_LIST_PTR fl = NULL;
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_INTERFACE_PTR itf = NULL;
+	CK_OPTEE_TOKEN_STATS st0 = { };
+	CK_OPTEE_TOKEN_STATS st1 = { };
+	CK_OPTEE_TOKEN_STATS st2 = { };
+	CK_TOKEN_INFO info0 = { };
+	CK_TOKEN_INFO info1 = { };
+	CK_SLOT_ID slot = 0;
+	CK_ULONG budget = 0;
+	CK_ULONG per_object = 0;
+	CK_ULONG left = 0;
+	size_t created = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "The OP-TEE vendor interface");
+	if (!ADBG_EXPECT_CK_OK(c, C_GetInterface(itf_name, NULL, &itf, 0)) ||
+	    !ADBG_EXPECT_NOT_NULL(c, itf) ||
+	    !ADBG_EXPECT_NOT_NULL(c, itf->pFunctionList)) {
+		Do_ADBG_EndSubCase(c, NULL);
+		return;
+	}
+	fl = itf->pFunctionList;
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, fl->version.major, ==,
+				     CK_OPTEE_FUNCTION_LIST_VERSION_MAJOR);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, fl->version.minor, ==,
+				     CK_OPTEE_FUNCTION_LIST_VERSION_MINOR);
+	ADBG_EXPECT_CK_RESULT(c, CKR_CRYPTOKI_NOT_INITIALIZED,
+			      fl->C_OpteeGetTokenStats(slot, &st0));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+	if (!ADBG_EXPECT_CK_OK(c, init_test_token_pin_auth(slot)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "Statistics and memory of an empty token");
+	if (get_stats(c, fl, slot, &st0) &&
+	    ADBG_EXPECT_CK_OK(c, C_GetTokenInfo(slot, &info0))) {
+		Do_ADBG_Log("heap %lu reserve %lu metadata %lu left %lu",
+			    st0.ulHeapSize, st0.ulHeapReserve,
+			    st0.ulMetadataSize, st0.ulObjectsLeft);
+		Do_ADBG_Log("cache %lu used %lu keys max %lu",
+			    st0.ulCacheSize, st0.ulCacheUsed,
+			    st0.ulTeeKeysMax);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st0.ulTokenObjects, ==, 0);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st0.ulHeapReserve, <,
+					     st0.ulHeapSize);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st0.ulObjectsLeft, >, 0);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st0.ulCacheUsed, <=,
+					     st0.ulCacheSize);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info0.ulTotalPublicMemory, ==,
+					     st0.ulHeapSize -
+					     st0.ulHeapReserve);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info0.ulFreePublicMemory, ==,
+					     info0.ulTotalPublicMemory -
+					     st0.ulMetadataSize);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info0.ulTotalPrivateMemory,
+					     ==, info0.ulTotalPublicMemory);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info0.ulFreePrivateMemory, ==,
+					     info0.ulFreePublicMemory);
+	}
+	ADBG_EXPECT_CK_RESULT(c, CKR_SLOT_ID_INVALID,
+			      fl->C_OpteeGetTokenStats(~0UL, &st1));
+	ADBG_EXPECT_CK_RESULT(c, CKR_ARGUMENTS_BAD,
+			      fl->C_OpteeGetTokenStats(slot, NULL));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (n = 0; n < ARRAY_SIZE(obj); n++)
+		obj[n] = CK_INVALID_HANDLE;
+
+	Do_ADBG_BeginSubCase(c, "Statistics follow the objects stored");
+	for (created = 0; created < ARRAY_SIZE(obj); created++) {
+		memset(value, (int)created + 1, sizeof(value));
+		if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, create,
+							 ARRAY_SIZE(create),
+							 &obj[created])))
+			break;
+	}
+	if (get_stats(c, fl, slot, &st1) &&
+	    ADBG_EXPECT_CK_OK(c, C_GetTokenInfo(slot, &info1))) {
+		Do_ADBG_Log("%zu objects: metadata %lu left %lu", created,
+			    st1.ulMetadataSize, st1.ulObjectsLeft);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st1.ulTokenObjects, ==,
+					     created);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st1.ulObjects, >=, created);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st1.ulMetadataSize, >,
+					     st0.ulMetadataSize);
+		/*
+		 * The objects left are estimated at the average metadata
+		 * of the objects of all tokens. Objects smaller than those
+		 * other tokens hold lower the average, and the estimate
+		 * need not decrease: it does when the TA held no object.
+		 */
+		budget = st1.ulHeapSize - st1.ulHeapReserve;
+		if (st1.ulObjects)
+			per_object = st1.ulMetadataSize / st1.ulObjects;
+		if (per_object && st1.ulMetadataSize < budget)
+			left = (budget - st1.ulMetadataSize) / per_object;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st1.ulObjectsLeft, ==, left);
+		if (!st0.ulObjects)
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, st1.ulObjectsLeft, <,
+						     st0.ulObjectsLeft);
+		else
+			Do_ADBG_Log("%lu objects in other tokens",
+				    st0.ulObjects);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info1.ulFreePublicMemory, <,
+					     info0.ulFreePublicMemory);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Statistics of the cache, reading the objects");
+	for (n = 0; n < 2 * created; n++)
+		if (!cache_test_check(c, session, obj[n % created],
+				      n % created + 1))
+			break;
+	if (get_stats(c, fl, slot, &st2)) {
+		Do_ADBG_Log("cache used %lu peak %lu hits %lu loads %lu evictions %lu keys %lu",
+			    st2.ulCacheUsed, st2.ulCachePeak, st2.ulCacheHits,
+			    st2.ulCacheLoads, st2.ulCacheEvictions,
+			    st2.ulTeeKeys);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulCacheUsed, <=,
+					     st2.ulCacheSize);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulCachePeak, <=,
+					     st2.ulCacheSize);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulTeeKeys, <=,
+					     st2.ulTeeKeysMax);
+		/* The values do not all fit in the arena: some were dropped */
+		if (st2.ulCacheSize &&
+		    created * CACHE_TEST_VALUE_SIZE > st2.ulCacheSize) {
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulCacheEvictions,
+						     >, st1.ulCacheEvictions);
+			ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulCacheLoads, >,
+						     st1.ulCacheLoads);
+		} else {
+			Do_ADBG_Log("The values fit in the cache of %lu bytes: eviction not tested",
+				    st2.ulCacheSize);
+		}
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (n = 0; n < created; n++)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj[n]));
+	if (get_stats(c, fl, slot, &st2))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st2.ulTokenObjects, ==, 0);
+
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1067, xtest_pkcs11_test_1067,
+		 "PKCS11: OP-TEE token statistics through the vendor interface");
