@@ -21462,3 +21462,134 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1065, xtest_pkcs11_test_1065,
 		 "PKCS11: search token objects by indexed attributes");
+
+#define CACHE_TEST_OBJECTS	24
+#define CACHE_TEST_VALUE_SIZE	3072
+
+/* Check that data object @obj holds CACHE_TEST_VALUE_SIZE bytes @fill */
+static bool cache_test_check(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			     CK_OBJECT_HANDLE obj, uint8_t fill)
+{
+	uint8_t value[CACHE_TEST_VALUE_SIZE] = { };
+	uint8_t expect[CACHE_TEST_VALUE_SIZE] = { };
+	CK_ATTRIBUTE get[] = {
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+
+	memset(expect, fill, sizeof(expect));
+
+	return ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, obj, get,
+							ARRAY_SIZE(get))) &&
+	       ADBG_EXPECT_BUFFER(c, expect, sizeof(expect), value,
+				  get[0].ulValueLen);
+}
+
+static void xtest_pkcs11_test_1066(ADBG_Case_t *c)
+{
+	CK_OBJECT_CLASS data_class = CKO_DATA;
+	CK_BBOOL t = CK_TRUE;
+	uint8_t value[CACHE_TEST_VALUE_SIZE] = { };
+	char label[] = "cache test 00";
+	CK_ATTRIBUTE create[] = {
+		{ CKA_CLASS, &data_class, sizeof(data_class) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_MODIFIABLE, &t, sizeof(t) },
+		{ CKA_LABEL, label, sizeof(label) - 1 },
+		{ CKA_VALUE, value, sizeof(value) },
+	};
+	char new_label[] = "cache modi 00";
+	char got_label[sizeof(new_label)] = { };
+	CK_ATTRIBUTE set_label[] = {
+		{ CKA_LABEL, new_label, sizeof(new_label) - 1 },
+	};
+	CK_ATTRIBUTE get_label[] = {
+		{ CKA_LABEL, got_label, sizeof(got_label) - 1 },
+	};
+	CK_ATTRIBUTE find_label[] = {
+		{ CKA_LABEL, label, sizeof(label) - 1 },
+	};
+	CK_OBJECT_HANDLE obj[CACHE_TEST_OBJECTS] = { };
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+	if (!ADBG_EXPECT_CK_OK(c, init_test_token_pin_auth(slot)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	for (n = 0; n < ARRAY_SIZE(obj); n++)
+		obj[n] = CK_INVALID_HANDLE;
+
+	Do_ADBG_BeginSubCase(c, "Create more token objects than the cache holds");
+	Do_ADBG_Log("%u objects of %u bytes", CACHE_TEST_OBJECTS,
+		    CACHE_TEST_VALUE_SIZE);
+	for (n = 0; n < ARRAY_SIZE(obj); n++) {
+		memset(value, (int)n + 1, sizeof(value));
+		snprintf(label, sizeof(label), "cache test %02zu", n);
+		if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, create,
+							 ARRAY_SIZE(create),
+							 &obj[n])))
+			break;
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+	if (n != ARRAY_SIZE(obj))
+		goto out;
+
+	Do_ADBG_BeginSubCase(c, "Read every object, twice");
+	for (n = 0; n < 2 * ARRAY_SIZE(obj); n++)
+		if (!cache_test_check(c, session, obj[n % ARRAY_SIZE(obj)],
+				      n % ARRAY_SIZE(obj) + 1))
+			break;
+	Do_ADBG_EndSubCase(c, NULL);
+
+	/* CKA_VALUE of a data object cannot be modified, CKA_LABEL can */
+	Do_ADBG_BeginSubCase(c, "Relabel every third object, read all again");
+	for (n = 0; n < ARRAY_SIZE(obj); n += 3) {
+		snprintf(new_label, sizeof(new_label), "cache modi %02zu", n);
+		ADBG_EXPECT_CK_OK(c, C_SetAttributeValue(session, obj[n],
+							 set_label,
+							 ARRAY_SIZE(set_label)));
+	}
+	for (n = 0; n < ARRAY_SIZE(obj); n++) {
+		if (!cache_test_check(c, session, obj[n], n + 1))
+			break;
+		if (n % 3)
+			continue;
+		snprintf(new_label, sizeof(new_label), "cache modi %02zu", n);
+		get_label[0].ulValueLen = sizeof(got_label) - 1;
+		if (!ADBG_EXPECT_CK_OK(c, C_GetAttributeValue(session, obj[n],
+							      get_label,
+							      1)) ||
+		    !ADBG_EXPECT_BUFFER(c, new_label, sizeof(new_label) - 1,
+					got_label, get_label[0].ulValueLen))
+			break;
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Search every object by label");
+	for (n = 0; n < ARRAY_SIZE(obj); n++) {
+		snprintf(label, sizeof(label), "cache %s %02zu",
+			 n % 3 ? "test" : "modi", n);
+		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				search_count(c, session, find_label,
+					     ARRAY_SIZE(find_label), obj[n]),
+				==, 1))
+			break;
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+out:
+	for (n = 0; n < ARRAY_SIZE(obj); n++)
+		if (obj[n] != CK_INVALID_HANDLE)
+			ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj[n]));
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1066, xtest_pkcs11_test_1066,
+		 "PKCS11: more token objects than the object cache holds");
