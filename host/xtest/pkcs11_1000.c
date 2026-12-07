@@ -21201,3 +21201,264 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1064, xtest_pkcs11_test_1064,
 		 "PKCS11: EC mechanism information flags");
+
+/*
+ * Run a search for @tmpl and return the number of objects found; if
+ * @expected is valid, check that it is the one found.
+ */
+static CK_ULONG search_count(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			     CK_ATTRIBUTE *tmpl, CK_ULONG tmpl_count,
+			     CK_OBJECT_HANDLE expected)
+{
+	CK_OBJECT_HANDLE found[4] = { };
+	CK_ULONG count = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_FindObjectsInit(session, tmpl,
+						    tmpl_count)))
+		return ~0UL;
+	if (!ADBG_EXPECT_CK_OK(c, C_FindObjects(session, found,
+						ARRAY_SIZE(found), &count)))
+		count = ~0UL;
+	ADBG_EXPECT_CK_OK(c, C_FindObjectsFinal(session));
+
+	if (count == 1 && expected != CK_INVALID_HANDLE)
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, found[0], ==, expected);
+
+	return count;
+}
+
+static void xtest_pkcs11_test_1065(ADBG_Case_t *c)
+{
+	CK_OBJECT_CLASS secret_class = CKO_SECRET_KEY;
+	CK_OBJECT_CLASS public_class = CKO_PUBLIC_KEY;
+	CK_KEY_TYPE aes_type = CKK_AES;
+	CK_BBOOL t = CK_TRUE;
+	CK_BBOOL f = CK_FALSE;
+	uint8_t key_value[16] = { 0x65 };
+	uint8_t id_a[100] = { };
+	uint8_t id_b[100] = { };
+	uint8_t id_c[8] = { 'i', 'n', 'd', 'e', 'x', ' ', 'c', 0 };
+	char label_a[] = "index a";
+	char label_b[] = "index b";
+	char label_b2[] = "index b, changed";
+	/* A CKA_LABEL longer than the 64 bytes the index keeps in full */
+	char label_c[80] = { };
+	CK_ATTRIBUTE key_a[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &aes_type, sizeof(aes_type) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_PRIVATE, &t, sizeof(t) },
+		{ CKA_VALUE, key_value, sizeof(key_value) },
+		{ CKA_ID, id_a, sizeof(id_a) },
+		{ CKA_LABEL, label_a, sizeof(label_a) - 1 },
+	};
+	CK_ATTRIBUTE key_b[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &aes_type, sizeof(aes_type) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_PRIVATE, &f, sizeof(f) },
+		{ CKA_VALUE, key_value, sizeof(key_value) },
+		{ CKA_ID, id_b, sizeof(id_b) },
+		{ CKA_LABEL, label_b, sizeof(label_b) - 1 },
+	};
+	CK_ATTRIBUTE key_c[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &aes_type, sizeof(aes_type) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_PRIVATE, &f, sizeof(f) },
+		{ CKA_ENCRYPT, &t, sizeof(t) },
+		{ CKA_VALUE, key_value, sizeof(key_value) },
+		{ CKA_ID, id_c, sizeof(id_c) },
+		{ CKA_LABEL, label_c, sizeof(label_c) },
+	};
+	CK_ATTRIBUTE find_id_a[] = {
+		{ CKA_ID, id_a, sizeof(id_a) },
+	};
+	CK_ATTRIBUTE find_id_b[] = {
+		{ CKA_ID, id_b, sizeof(id_b) },
+	};
+	CK_ATTRIBUTE find_id_a_prefix[] = {
+		{ CKA_ID, id_a, 64 },
+	};
+	CK_ATTRIBUTE find_label_c[] = {
+		{ CKA_LABEL, label_c, sizeof(label_c) },
+	};
+	CK_ATTRIBUTE find_label_b[] = {
+		{ CKA_LABEL, label_b, sizeof(label_b) - 1 },
+	};
+	CK_ATTRIBUTE find_label_b2[] = {
+		{ CKA_LABEL, label_b2, sizeof(label_b2) - 1 },
+	};
+	CK_ATTRIBUTE set_label_b2[] = {
+		{ CKA_LABEL, label_b2, sizeof(label_b2) - 1 },
+	};
+	CK_ATTRIBUTE find_c_typed[] = {
+		{ CKA_CLASS, &secret_class, sizeof(secret_class) },
+		{ CKA_KEY_TYPE, &aes_type, sizeof(aes_type) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_ID, id_c, sizeof(id_c) },
+	};
+	CK_ATTRIBUTE find_c_wrong_class[] = {
+		{ CKA_CLASS, &public_class, sizeof(public_class) },
+		{ CKA_ID, id_c, sizeof(id_c) },
+	};
+	CK_ATTRIBUTE find_c_encrypt[] = {
+		{ CKA_ID, id_c, sizeof(id_c) },
+		{ CKA_ENCRYPT, &t, sizeof(t) },
+	};
+	CK_ATTRIBUTE find_c_no_encrypt[] = {
+		{ CKA_ID, id_c, sizeof(id_c) },
+		{ CKA_ENCRYPT, &f, sizeof(f) },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj_a = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj_b = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE obj_c = CK_INVALID_HANDLE;
+	CK_ULONG found_count = 0;
+	CK_SLOT_ID slot = 0;
+
+	/* CKA_ID values of 100 bytes that differ only in the last one */
+	memset(id_a, 0xa5, sizeof(id_a));
+	memset(id_b, 0xa5, sizeof(id_b));
+	id_b[sizeof(id_b) - 1] = 0x5a;
+	memset(label_c, 'c', sizeof(label_c));
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+	if (!ADBG_EXPECT_CK_OK(c, init_test_token_pin_auth(slot)) ||
+	    !ADBG_EXPECT_CK_OK(c, init_user_test_token_pin_auth(slot)))
+		goto out_close_lib;
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+	if (!ADBG_EXPECT_CK_OK(c, C_Login(session, CKU_USER,
+					  test_token_user_pin,
+					  sizeof(test_token_user_pin))))
+		goto out_close_session;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_CreateObject(session, key_a,
+						 ARRAY_SIZE(key_a), &obj_a)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, key_b,
+						 ARRAY_SIZE(key_b), &obj_b)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_CreateObject(session, key_c,
+						 ARRAY_SIZE(key_c), &obj_c)))
+		goto out;
+
+	Do_ADBG_BeginSubCase(c, "Search by CKA_ID longer than 64 bytes");
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, search_count(c, session, find_id_a,
+						     ARRAY_SIZE(find_id_a),
+						     obj_a), ==, 1);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, search_count(c, session, find_id_b,
+						     ARRAY_SIZE(find_id_b),
+						     obj_b), ==, 1);
+	/* The first 64 bytes of a longer CKA_ID are not the CKA_ID */
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				     search_count(c, session, find_id_a_prefix,
+						  ARRAY_SIZE(find_id_a_prefix),
+						  CK_INVALID_HANDLE), ==, 0);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Search by CKA_LABEL longer than 64 bytes");
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, search_count(c, session, find_label_c,
+						     ARRAY_SIZE(find_label_c),
+						     obj_c), ==, 1);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Search by class, key type and other attributes");
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, search_count(c, session, find_c_typed,
+						     ARRAY_SIZE(find_c_typed),
+						     obj_c), ==, 1);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				     search_count(c, session,
+						  find_c_wrong_class,
+						  ARRAY_SIZE(find_c_wrong_class),
+						  CK_INVALID_HANDLE), ==, 0);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				     search_count(c, session, find_c_encrypt,
+						  ARRAY_SIZE(find_c_encrypt),
+						  obj_c), ==, 1);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				     search_count(c, session,
+						  find_c_no_encrypt,
+						  ARRAY_SIZE(find_c_no_encrypt),
+						  CK_INVALID_HANDLE), ==, 0);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Search for a private object without login");
+	if (ADBG_EXPECT_CK_OK(c, C_Logout(session))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+					     search_count(c, session, find_id_a,
+							  ARRAY_SIZE(find_id_a),
+							  CK_INVALID_HANDLE),
+					     ==, 0);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+					     search_count(c, session, find_id_b,
+							  ARRAY_SIZE(find_id_b),
+							  obj_b), ==, 1);
+		/* Logout released the handle of the private object */
+		obj_a = CK_INVALID_HANDLE;
+		ADBG_EXPECT_CK_OK(c, C_Login(session, CKU_USER,
+					     test_token_user_pin,
+					     sizeof(test_token_user_pin)));
+	}
+	if (ADBG_EXPECT_CK_OK(c, C_FindObjectsInit(session, find_id_a,
+						   ARRAY_SIZE(find_id_a)))) {
+		ADBG_EXPECT_CK_OK(c, C_FindObjects(session, &obj_a, 1,
+						   &found_count));
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, found_count, ==, 1);
+		ADBG_EXPECT_CK_OK(c, C_FindObjectsFinal(session));
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Search by a CKA_LABEL changed by the client");
+	if (ADBG_EXPECT_CK_OK(c, C_SetAttributeValue(session, obj_b,
+						     set_label_b2,
+						     ARRAY_SIZE(set_label_b2)))) {
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				search_count(c, session, find_label_b,
+					     ARRAY_SIZE(find_label_b),
+					     CK_INVALID_HANDLE), ==, 0);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+				search_count(c, session, find_label_b2,
+					     ARRAY_SIZE(find_label_b2),
+					     obj_b), ==, 1);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+out:
+	/*
+	 * The handle of the private object A is gone after a logout: if
+	 * logging in again failed, it is still on the token. Log in and
+	 * find it to remove it.
+	 */
+	if (obj_a == CK_INVALID_HANDLE) {
+		C_Login(session, CKU_USER, test_token_user_pin,
+			sizeof(test_token_user_pin));
+		if (C_FindObjectsInit(session, find_id_a,
+				      ARRAY_SIZE(find_id_a)) == CKR_OK) {
+			if (C_FindObjects(session, &obj_a, 1,
+					  &found_count) != CKR_OK ||
+			    !found_count)
+				obj_a = CK_INVALID_HANDLE;
+			C_FindObjectsFinal(session);
+		}
+	}
+	if (obj_a != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj_a));
+	if (obj_b != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj_b));
+	if (obj_c != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj_c));
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, search_count(c, session, find_id_b,
+						     ARRAY_SIZE(find_id_b),
+						     CK_INVALID_HANDLE), ==, 0);
+	ADBG_EXPECT_CK_OK(c, C_Logout(session));
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1065, xtest_pkcs11_test_1065,
+		 "PKCS11: search token objects by indexed attributes");
