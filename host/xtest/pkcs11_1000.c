@@ -16669,7 +16669,12 @@ static void xtest_pkcs11_test_1048(ADBG_Case_t *c)
 	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot,
 					CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
 					&info))) {
-		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags, ==,
+		/* The CKF_EC_* flags are checked in test 1064 */
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags &
+					     ~(CK_FLAGS)(CKF_EC_F_P |
+							 CKF_EC_OID |
+							 CKF_EC_CURVENAME |
+							 CKF_EC_COMPRESS), ==,
 					     CKF_GENERATE_KEY_PAIR);
 		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.ulMinKeySize, ==, 255);
 		/* 448 with X448, test 1057 */
@@ -21051,3 +21056,148 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1063, xtest_pkcs11_test_1063,
 		 "PKCS11: AES key wrap (KW, KWP, PKCS #7)");
+
+/*
+ * PKCS#11 v3.2 section 6.3.1: the CK_MECHANISM_INFO flags of the EC
+ * mechanisms, and a key pair generated from explicit ecParameters, which
+ * CKF_EC_ECPARAMETERS claims: those of prime256v1, as OpenSSL writes them
+ * ("openssl ecparam -name prime256v1 -param_enc explicit -outform DER").
+ */
+static const uint8_t ec_explicit_p256_params[] = {
+	0x30, 0x81, 0xf7, 0x02, 0x01, 0x01, 0x30, 0x2c,
+	0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x01,
+	0x01, 0x02, 0x21, 0x00, 0xff, 0xff, 0xff, 0xff,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0x30, 0x5b, 0x04, 0x20,
+	0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfc,
+	0x04, 0x20, 0x5a, 0xc6, 0x35, 0xd8, 0xaa, 0x3a,
+	0x93, 0xe7, 0xb3, 0xeb, 0xbd, 0x55, 0x76, 0x98,
+	0x86, 0xbc, 0x65, 0x1d, 0x06, 0xb0, 0xcc, 0x53,
+	0xb0, 0xf6, 0x3b, 0xce, 0x3c, 0x3e, 0x27, 0xd2,
+	0x60, 0x4b, 0x03, 0x15, 0x00, 0xc4, 0x9d, 0x36,
+	0x08, 0x86, 0xe7, 0x04, 0x93, 0x6a, 0x66, 0x78,
+	0xe1, 0x13, 0x9d, 0x26, 0xb7, 0x81, 0x9f, 0x7e,
+	0x90, 0x04, 0x41, 0x04, 0x6b, 0x17, 0xd1, 0xf2,
+	0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5,
+	0x63, 0xa4, 0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81,
+	0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45,
+	0xd8, 0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2,
+	0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+	0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57,
+	0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68,
+	0x37, 0xbf, 0x51, 0xf5, 0x02, 0x21, 0x00, 0xff,
+	0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff,
+	0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc,
+	0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3,
+	0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51, 0x02,
+	0x01, 0x01
+};
+
+struct ec_mecha_flags {
+	CK_MECHANISM_TYPE mecha;
+	CK_FLAGS flags;
+};
+
+#define EC_FLAGS_WEIERSTRASS	(CKF_EC_F_P | CKF_EC_ECPARAMETERS | \
+				 CKF_EC_OID | CKF_EC_UNCOMPRESS)
+#define EC_FLAGS_RFC_CURVES	(CKF_EC_F_P | CKF_EC_OID | CKF_EC_CURVENAME | \
+				 CKF_EC_COMPRESS)
+
+static const struct ec_mecha_flags ec_mecha_flags[] = {
+	{ CKM_EC_KEY_PAIR_GEN, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA_SHA1, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA_SHA224, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA_SHA256, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA_SHA384, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDSA_SHA512, EC_FLAGS_WEIERSTRASS },
+	{ CKM_ECDH1_DERIVE, EC_FLAGS_WEIERSTRASS | CKF_EC_CURVENAME },
+	{ CKM_EC_EDWARDS_KEY_PAIR_GEN, EC_FLAGS_RFC_CURVES },
+	{ CKM_EDDSA, EC_FLAGS_RFC_CURVES },
+	{ CKM_EC_MONTGOMERY_KEY_PAIR_GEN, EC_FLAGS_RFC_CURVES },
+};
+
+static void xtest_pkcs11_test_1064(ADBG_Case_t *c)
+{
+	const CK_FLAGS ec_flags = CKF_EC_F_P | CKF_EC_F_2M |
+				  CKF_EC_ECPARAMETERS | CKF_EC_OID |
+				  CKF_EC_UNCOMPRESS | CKF_EC_COMPRESS |
+				  CKF_EC_CURVENAME;
+	CK_MECHANISM gen = { CKM_EC_KEY_PAIR_GEN, NULL, 0 };
+	CK_MECHANISM sign = { CKM_ECDSA_SHA256, NULL, 0 };
+	CK_ATTRIBUTE pub_attrs[] = {
+		{ CKA_EC_PARAMS, (CK_VOID_PTR)ec_explicit_p256_params,
+		  sizeof(ec_explicit_p256_params) },
+		{ CKA_VERIFY, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_ATTRIBUTE priv_attrs[] = {
+		{ CKA_SIGN, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
+	};
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE pub = CK_INVALID_HANDLE;
+	CK_OBJECT_HANDLE priv = CK_INVALID_HANDLE;
+	CK_MECHANISM_INFO info = { };
+	uint8_t msg[] = "explicit ecParameters";
+	uint8_t sig[64] = { };
+	CK_ULONG sig_len = sizeof(sig);
+	CK_SLOT_ID slot = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+
+	Do_ADBG_BeginSubCase(c, "EC mechanism information flags");
+	for (n = 0; n < ARRAY_SIZE(ec_mecha_flags); n++) {
+		Do_ADBG_Log("%s", ckm2str(ec_mecha_flags[n].mecha));
+		if (!ADBG_EXPECT_CK_OK(c,
+				C_GetMechanismInfo(slot,
+						   ec_mecha_flags[n].mecha,
+						   &info)))
+			continue;
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ec_flags, ==,
+					     ec_mecha_flags[n].flags);
+	}
+	/* Not an EC mechanism: no EC flags */
+	if (ADBG_EXPECT_CK_OK(c, C_GetMechanismInfo(slot, CKM_RSA_PKCS,
+						    &info)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, info.flags & ec_flags, ==, 0);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	if (!ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	Do_ADBG_BeginSubCase(c, "EC key pair from explicit ecParameters");
+	if (!ADBG_EXPECT_CK_OK(c, C_GenerateKeyPair(session, &gen, pub_attrs,
+						    ARRAY_SIZE(pub_attrs),
+						    priv_attrs,
+						    ARRAY_SIZE(priv_attrs),
+						    &pub, &priv)))
+		goto out;
+
+	if (ADBG_EXPECT_CK_OK(c, C_SignInit(session, &sign, priv)) &&
+	    ADBG_EXPECT_CK_OK(c, C_Sign(session, msg, sizeof(msg), sig,
+					&sig_len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 64) &&
+	    ADBG_EXPECT_CK_OK(c, C_VerifyInit(session, &sign, pub)))
+		ADBG_EXPECT_CK_OK(c, C_Verify(session, msg, sizeof(msg), sig,
+					      sig_len));
+out:
+	if (pub != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
+	if (priv != CK_INVALID_HANDLE)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, priv));
+	Do_ADBG_EndSubCase(c, NULL);
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1064, xtest_pkcs11_test_1064,
+		 "PKCS11: EC mechanism information flags");
