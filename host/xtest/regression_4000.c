@@ -12882,3 +12882,130 @@ static void xtest_tee_test_4035(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4035, xtest_tee_test_4035,
 		 "Test TEE Internal API cipher and AE input and output buffers");
+
+/*
+ * GP TEE Internal Core API v1.4 section 6.10.1: algorithm identifiers are
+ * not bit fields. The decoding of utee_defines.h lists each identifier;
+ * check those whose bits do not follow the layout of v1.1, and that an
+ * identifier it does not know decodes as unknown.
+ */
+struct alg_decoding {
+	uint32_t algo;
+	uint32_t class;
+	uint32_t main_alg;
+	uint32_t chain_mode;
+	uint32_t digest_hash;
+	uint32_t internal_hash;
+};
+
+#define ALG_DECODING(_algo, _class, _main, _chain, _dhash, _ihash) { \
+		.algo = (_algo), .class = (_class), .main_alg = (_main), \
+		.chain_mode = (_chain), .digest_hash = (_dhash), \
+		.internal_hash = (_ihash), \
+	}
+
+static const struct alg_decoding alg_decodings[] = {
+	ALG_DECODING(TEE_ALG_AES_CBC_PKCS5, TEE_OPERATION_CIPHER,
+		     TEE_MAIN_ALGO_AES, TEE_CHAIN_MODE_CBC_NOPAD, 0, 0),
+	ALG_DECODING(TEE_ALG_SM4_XTS, TEE_OPERATION_CIPHER, TEE_MAIN_ALGO_SM4,
+		     TEE_CHAIN_MODE_XTS, 0, 0),
+	ALG_DECODING(TEE_ALG_DES3_CMAC, TEE_OPERATION_MAC, TEE_MAIN_ALGO_DES3,
+		     TEE_CHAIN_MODE_CMAC, 0, 0),
+	ALG_DECODING(TEE_ALG_CHACHA20_POLY1305, TEE_OPERATION_AE,
+		     TEE_MAIN_ALGO_CHACHA20, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_SHAKE256, TEE_OPERATION_DIGEST,
+		     TEE_MAIN_ALGO_SHAKE256, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA256,
+		     TEE_OPERATION_ASYMMETRIC_SIGNATURE, TEE_MAIN_ALGO_RSA,
+		     TEE_CHAIN_MODE_PKCS1_PSS_MGF1, TEE_MAIN_ALGO_SHA256,
+		     TEE_MAIN_ALGO_SHA256),
+	ALG_DECODING(TEE_ALG_RSASSA_PKCS1_PSS_MGF1_SHA3_512,
+		     TEE_OPERATION_ASYMMETRIC_SIGNATURE, TEE_MAIN_ALGO_RSA,
+		     TEE_CHAIN_MODE_PKCS1_PSS_MGF1, TEE_MAIN_ALGO_SHA3_512,
+		     TEE_MAIN_ALGO_SHA3_512),
+	ALG_DECODING(TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA3_256,
+		     TEE_OPERATION_ASYMMETRIC_CIPHER, TEE_MAIN_ALGO_RSA, 0, 0,
+		     TEE_MAIN_ALGO_SHA3_256),
+	ALG_DECODING(TEE_ALG_RSASSA_PKCS1_V1_5, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_RSA, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_SM2_PKE, TEE_OPERATION_ASYMMETRIC_CIPHER,
+		     TEE_MAIN_ALGO_SM2_PKE, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_SM2_KEP, TEE_OPERATION_KEY_DERIVATION,
+		     TEE_MAIN_ALGO_SM2_KEP, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_SM2_DSA_SM3, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_SM2_DSA_SM3, 0, TEE_MAIN_ALGO_SM3, 0),
+	/* The hash, no longer the curve of TEE_ALG_ECDSA_P256 (GP v1.1) */
+	ALG_DECODING(TEE_ALG_ECDSA_SHA256, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_ECDSA, 0, TEE_MAIN_ALGO_SHA256, 0),
+	ALG_DECODING(TEE_ALG_ECDSA_SHA3_256, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_ECDSA, 0, TEE_MAIN_ALGO_SHA3_256, 0),
+	ALG_DECODING(TEE_ALG_ED448, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_ED448, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_X448, TEE_OPERATION_KEY_DERIVATION,
+		     TEE_MAIN_ALGO_X448, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_HKDF, TEE_OPERATION_KEY_DERIVATION,
+		     TEE_MAIN_ALGO_HKDF, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_HKDF_SHA256_DERIVE_KEY,
+		     TEE_OPERATION_KEY_DERIVATION, TEE_MAIN_ALGO_HKDF, 0,
+		     TEE_MAIN_ALGO_SHA256, 0),
+	ALG_DECODING(TEE_ALG_MLDSA, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_MLDSA, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_SLHDSA, TEE_OPERATION_ASYMMETRIC_SIGNATURE,
+		     TEE_MAIN_ALGO_SLHDSA, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_MLKEM, TEE_OPERATION_ENCAPSULATE,
+		     TEE_MAIN_ALGO_MLKEM, 0, 0, 0),
+	/* Unknown: no algorithm, not a guess from the bits */
+	ALG_DECODING(0, 0, 0, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_ILLEGAL_VALUE, 0, 0, 0, 0, 0),
+	ALG_DECODING(TEE_ALG_FALCON, 0, 0, 0, 0, 0),
+	ALG_DECODING(0x70004830 | 0x00010000, 0, 0, 0, 0, 0),
+	ALG_DECODING(0x10000099, 0, 0, 0, 0, 0),
+};
+
+static void xtest_tee_test_4036(ADBG_Case_t *c)
+{
+	const struct alg_decoding *d = NULL;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "Algorithm identifier decoding");
+	for (n = 0; n < ARRAY_SIZE(alg_decodings); n++) {
+		d = alg_decodings + n;
+		Do_ADBG_Log("algorithm %#"PRIx32, d->algo);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, TEE_ALG_GET_CLASS(d->algo), ==,
+					     d->class);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, TEE_ALG_GET_MAIN_ALG(d->algo),
+					     ==, d->main_alg);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+					     TEE_ALG_GET_CHAIN_MODE(d->algo),
+					     ==, d->chain_mode);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+					     TEE_ALG_GET_DIGEST_HASH(d->algo),
+					     ==, d->digest_hash);
+		ADBG_EXPECT_COMPARE_UNSIGNED(c,
+					     TEE_ALG_GET_INTERNAL_HASH(d->algo),
+					     ==, d->internal_hash);
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Hash algorithms from the decoding");
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_DIGEST_HASH_TO_ALGO(TEE_ALG_SM2_DSA_SM3), ==,
+		TEE_ALG_SM3);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_DIGEST_HASH_TO_ALGO(TEE_ALG_RSASSA_PKCS1_V1_5_MD5SHA1), ==,
+		TEE_ALG_MD5SHA1);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_DIGEST_HASH_TO_ALGO(TEE_ALG_ECDSA_SHA1), ==, TEE_ALG_SHA1);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_DIGEST_HASH_TO_ALGO(TEE_ALG_ECDSA_SHA512), ==,
+		TEE_ALG_SHA512);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_INTERNAL_HASH_TO_ALGO(TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA384),
+		==, TEE_ALG_SHA384);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c,
+		TEE_INTERNAL_HASH_TO_ALGO(TEE_ALG_RSAES_PKCS1_OAEP_MGF1_SHA3_384),
+		==, TEE_ALG_SHA3_384);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+ADBG_CASE_DEFINE(regression, 4036, xtest_tee_test_4036,
+		 "Test TEE Internal API algorithm identifier decoding");
