@@ -21775,3 +21775,141 @@ out_close_lib:
 }
 ADBG_CASE_DEFINE(pkcs11, 1067, xtest_pkcs11_test_1067,
 		 "PKCS11: OP-TEE token statistics through the vendor interface");
+
+/* Number of token objects found by a search for all data objects */
+static bool count_data_objects(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+			       size_t *count)
+{
+	CK_OBJECT_CLASS data_class = CKO_DATA;
+	CK_ATTRIBUTE find[] = {
+		{ CKA_CLASS, &data_class, sizeof(data_class) },
+	};
+	CK_OBJECT_HANDLE found[32] = { };
+	CK_ULONG n = 0;
+
+	*count = 0;
+	if (!ADBG_EXPECT_CK_OK(c, C_FindObjectsInit(session, find,
+						    ARRAY_SIZE(find))))
+		return false;
+
+	do {
+		if (!ADBG_EXPECT_CK_OK(c, C_FindObjects(session, found,
+							ARRAY_SIZE(found),
+							&n)))
+			break;
+		*count += n;
+	} while (n);
+
+	return ADBG_EXPECT_CK_OK(c, C_FindObjectsFinal(session)) && !n;
+}
+
+static void xtest_pkcs11_test_1068(ADBG_Case_t *c)
+{
+	CK_UTF8CHAR itf_name[] = CKTEEC_VENDOR_INTERFACE_NAME;
+	CK_OBJECT_CLASS data_class = CKO_DATA;
+	CK_BBOOL t = CK_TRUE;
+	CK_BBOOL f = CK_FALSE;
+	uint32_t value = 0;
+	CK_ATTRIBUTE create[] = {
+		{ CKA_CLASS, &data_class, sizeof(data_class) },
+		{ CKA_TOKEN, &t, sizeof(t) },
+		{ CKA_VALUE, &value, sizeof(value) },
+	};
+	CK_ATTRIBUTE create_session[] = {
+		{ CKA_CLASS, &data_class, sizeof(data_class) },
+		{ CKA_TOKEN, &f, sizeof(f) },
+		{ CKA_VALUE, &value, sizeof(value) },
+	};
+	CK_OBJECT_HANDLE *obj = NULL;
+	CK_OBJECT_HANDLE hdl = CK_INVALID_HANDLE;
+	CK_OPTEE_FUNCTION_LIST_PTR fl = NULL;
+	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
+	CK_INTERFACE_PTR itf = NULL;
+	CK_OPTEE_TOKEN_STATS st = { };
+	CK_RV rv = CKR_GENERAL_ERROR;
+	CK_SLOT_ID slot = 0;
+	size_t max = 0;
+	size_t created = 0;
+	size_t found = 0;
+	size_t n = 0;
+
+	if (!ADBG_EXPECT_CK_OK(c, C_GetInterface(itf_name, NULL, &itf, 0)) ||
+	    !ADBG_EXPECT_NOT_NULL(c, itf))
+		return;
+	fl = itf->pFunctionList;
+
+	if (!ADBG_EXPECT_CK_OK(c, init_lib_and_find_token_slot(&slot,
+							       PIN_AUTH)))
+		return;
+	if (!ADBG_EXPECT_CK_OK(c, init_test_token_pin_auth(slot)) ||
+	    !ADBG_EXPECT_CK_OK(c, C_OpenSession(slot, CKF_SERIAL_SESSION |
+						CKF_RW_SESSION, NULL, NULL,
+						&session)))
+		goto out_close_lib;
+
+	if (!get_stats(c, fl, slot, &st) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, st.ulObjectsLeft, >, 0))
+		goto out_close_session;
+
+	/*
+	 * The objects left are estimated at the average metadata of the
+	 * objects stored, which may be larger than these: bound the loop
+	 * by the record every object takes, more than 32 bytes, instead.
+	 */
+	max = (st.ulHeapSize - st.ulHeapReserve - st.ulMetadataSize) / 32 + 8;
+	obj = calloc(max, sizeof(*obj));
+	if (!ADBG_EXPECT_NOT_NULL(c, obj))
+		goto out_close_session;
+
+	Do_ADBG_BeginSubCase(c, "Token objects until the metadata budget");
+	Do_ADBG_Log("objects left %lu, heap %lu reserve %lu",
+		    st.ulObjectsLeft, st.ulHeapSize, st.ulHeapReserve);
+	for (created = 0; created < max; created++) {
+		value = created;
+		rv = C_CreateObject(session, create, ARRAY_SIZE(create),
+				    &obj[created]);
+		if (rv)
+			break;
+	}
+	Do_ADBG_Log("created %zu", created);
+	ADBG_EXPECT_CK_RESULT(c, CKR_DEVICE_MEMORY, rv);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, created, >, 0);
+	/* Refused by the budget, not by a failed allocation */
+	if (get_stats(c, fl, slot, &st))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st.ulObjectsLeft, ==, 0);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "A full token keeps working");
+	if (count_data_objects(c, session, &found))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, found, ==, created);
+	/* Session objects are not stored: not limited */
+	if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, create_session,
+						ARRAY_SIZE(create_session),
+						&hdl)))
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, hdl));
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Room again after a destruction");
+	if (created &&
+	    ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj[created - 1]))) {
+		created--;
+		if (ADBG_EXPECT_CK_OK(c, C_CreateObject(session, create,
+							ARRAY_SIZE(create),
+							&obj[created])))
+			created++;
+	}
+	Do_ADBG_EndSubCase(c, NULL);
+
+	for (n = 0; n < created; n++)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, obj[n]));
+	if (get_stats(c, fl, slot, &st))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, st.ulTokenObjects, ==, 0);
+	free(obj);
+
+out_close_session:
+	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
+out_close_lib:
+	ADBG_EXPECT_CK_OK(c, close_lib());
+}
+ADBG_CASE_DEFINE(pkcs11, 1068, xtest_pkcs11_test_1068,
+		 "PKCS11: a full token keeps its heap reserve");
