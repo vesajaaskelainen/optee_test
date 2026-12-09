@@ -16123,6 +16123,38 @@ static void cktest_pbkdf2_errors(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/*
+ * A salt longer than the 4 KiB bounce buffer the core copied it through.
+ * The key comes from OpenSSL, the reference.
+ */
+static void cktest_pbkdf2_long_salt(ADBG_Case_t *c, CK_SESSION_HANDLE session)
+{
+#ifdef OPENSSL_FOUND
+	static uint8_t salt[5000];
+	static uint8_t dk[32];
+	const struct cktest_pbkdf2 v = {
+		.name = "HMAC-SHA-256, 5000-byte salt",
+		.prf = CKP_PKCS5_PBKD2_HMAC_SHA256,
+		.password = pbkdf2_password, .password_len = 8,
+		.salt = salt, .salt_len = sizeof(salt),
+		.iterations = 1000,
+		.dk = dk, .dk_len = sizeof(dk),
+	};
+
+	memset(salt, 0x5a, sizeof(salt));
+	if (ADBG_EXPECT_TRUE(c, PKCS5_PBKDF2_HMAC((const char *)v.password,
+						  v.password_len, salt,
+						  sizeof(salt), v.iterations,
+						  EVP_sha256(), sizeof(dk),
+						  dk) == 1))
+		cktest_pbkdf2_case(c, session, &v);
+#else
+	(void)c;
+	(void)session;
+	Do_ADBG_Log("No OpenSSL: PBKDF2 with a 5000-byte salt not checked");
+#endif
+}
+
 static void xtest_pkcs11_test_1046(ADBG_Case_t *c)
 {
 	static const struct cktest_pbkdf2 v[] = {
@@ -16242,6 +16274,7 @@ static void xtest_pkcs11_test_1046(ADBG_Case_t *c)
 	for (n = 0; n < ARRAY_SIZE(v); n++)
 		cktest_pbkdf2_case(c, session, v + n);
 
+	cktest_pbkdf2_long_salt(c, session);
 	cktest_pbkdf2_key_types(c, session, sha256);
 	cktest_pbkdf2_errors(c, session, sha256);
 
