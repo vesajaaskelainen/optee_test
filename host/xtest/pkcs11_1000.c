@@ -15023,17 +15023,16 @@ static CK_RV hkdf_derive_and_get(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 {
 	CK_OBJECT_CLASS secret = CKO_SECRET_KEY;
 	CK_KEY_TYPE generic = CKK_GENERIC_SECRET;
-	CK_BBOOL ck_true = CK_TRUE;
 	CK_ATTRIBUTE base_template[] = {
 		{ CKA_CLASS, &secret, sizeof(secret) },
 		{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-		{ CKA_DERIVE, &ck_true, sizeof(ck_true) },
+		{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
 		{ CKA_VALUE, (void *)ikm, ikm_len },
 	};
 	CK_ATTRIBUTE derived_template[] = {
 		{ CKA_CLASS, &secret, sizeof(secret) },
 		{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-		{ CKA_EXTRACTABLE, &ck_true, sizeof(ck_true) },
+		{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE }, sizeof(CK_BBOOL) },
 		{ CKA_VALUE_LEN, &okm_len, sizeof(okm_len) },
 	};
 	CK_MECHANISM mech = {
@@ -15077,8 +15076,6 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 	CK_OBJECT_CLASS secret = CKO_SECRET_KEY;
 	CK_KEY_TYPE generic = CKK_GENERIC_SECRET;
 	CK_KEY_TYPE aes_type = CKK_AES;
-	CK_BBOOL ck_true = CK_TRUE;
-	CK_BBOOL ck_false = CK_FALSE;
 
 	rv = init_lib_and_find_token_slot(&slot, PIN_AUTH);
 	if (!ADBG_EXPECT_CK_OK(c, rv))
@@ -15294,7 +15291,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE base_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_DERIVE, &ck_false, sizeof(ck_false) },
+			{ CKA_DERIVE, &(CK_BBOOL) { CK_FALSE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE, (void *)hkdf_rfc5869_a1_ikm,
 			  sizeof(hkdf_rfc5869_a1_ikm) },
 		};
@@ -15302,7 +15300,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE derived_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_EXTRACTABLE, &ck_true, sizeof(ck_true) },
+			{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE_LEN, &okm_len, sizeof(okm_len) },
 		};
 		CK_HKDF_PARAMS params = {
@@ -15350,7 +15349,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE base_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &aes_type, sizeof(aes_type) },
-			{ CKA_DERIVE, &ck_true, sizeof(ck_true) },
+			{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE_LEN, &aes_value_len,
 			  sizeof(aes_value_len) },
 		};
@@ -15363,7 +15363,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE derived_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_EXTRACTABLE, &ck_true, sizeof(ck_true) },
+			{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE_LEN, &okm_len, sizeof(okm_len) },
 		};
 		CK_HKDF_PARAMS params = {
@@ -15436,8 +15437,10 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE base_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_PRIVATE, &ck_true, sizeof(ck_true) },
-			{ CKA_DERIVE, &ck_true, sizeof(ck_true) },
+			{ CKA_PRIVATE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
+			{ CKA_DERIVE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE, (void *)hkdf_rfc5869_a1_ikm,
 			  sizeof(hkdf_rfc5869_a1_ikm) },
 		};
@@ -15445,7 +15448,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE derived_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_EXTRACTABLE, &ck_true, sizeof(ck_true) },
+			{ CKA_EXTRACTABLE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE_LEN, &okm_len, sizeof(okm_len) },
 		};
 		CK_HKDF_PARAMS params = {
@@ -15504,7 +15508,8 @@ static void xtest_pkcs11_test_1049(ADBG_Case_t *c)
 		CK_ATTRIBUTE salt_template[] = {
 			{ CKA_CLASS, &secret, sizeof(secret) },
 			{ CKA_KEY_TYPE, &generic, sizeof(generic) },
-			{ CKA_PRIVATE, &ck_true, sizeof(ck_true) },
+			{ CKA_PRIVATE, &(CK_BBOOL) { CK_TRUE },
+			  sizeof(CK_BBOOL) },
 			{ CKA_VALUE, (void *)hkdf_rfc5869_a1_salt,
 			  sizeof(hkdf_rfc5869_a1_salt) },
 		};
