@@ -11847,6 +11847,8 @@ static void test_mldsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 	};
 	CK_MECHANISM prehashed = { CKM_HASH_ML_DSA, &det_hash,
 				   sizeof(det_hash) };
+	CK_MECHANISM sha3_256 = { CKM_HASH_ML_DSA_SHA3_256, &det_noctx,
+				  sizeof(det_noctx) };
 	uint8_t digest[32] = { };
 	unsigned int digest_len = sizeof(digest);
 #endif
@@ -12047,6 +12049,26 @@ static void test_mldsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 					      digest, digest_len - 1, sig2,
 					      &sig2_len)))
 		goto out;
+
+	/* The same with SHA3-256, hashed by OpenSSL or by the token */
+	digest_len = sizeof(digest);
+	det_hash.hash = CKM_SHA3_256;
+	sig_len = sizeof(sig);
+	sig2_len = sizeof(sig2);
+	if (!ADBG_EXPECT_TRUE(c, EVP_Digest(msg, sizeof(msg), digest,
+					    &digest_len, EVP_sha3_256(),
+					    NULL)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &sha3_256, priv, msg,
+					     sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_sign(session, &prehashed, priv,
+					     digest, digest_len, sig2,
+					     &sig2_len)) ||
+	    !ADBG_EXPECT_BUFFER(c, sig, sig_len, sig2, sig2_len) ||
+	    !ADBG_EXPECT_CK_OK(c, mldsa_verify(session, &prehashed, pub,
+					       digest, digest_len, sig,
+					       sig_len)))
+		goto out;
+	det_hash.hash = CKM_SHA256;
 #else
 	Do_ADBG_Log("No OpenSSL: CKM_HASH_ML_DSA not checked against a reference hash");
 #endif
@@ -19790,6 +19812,14 @@ static CK_MECHANISM_TYPE slhdsa_hash_of(uint32_t tee_alg)
 		return CKM_SHA384;
 	case TEE_ALG_SHA512:
 		return CKM_SHA512;
+	case TEE_ALG_SHA3_224:
+		return CKM_SHA3_224;
+	case TEE_ALG_SHA3_256:
+		return CKM_SHA3_256;
+	case TEE_ALG_SHA3_384:
+		return CKM_SHA3_384;
+	case TEE_ALG_SHA3_512:
+		return CKM_SHA3_512;
 	default:
 		return 0;
 	}
@@ -19824,11 +19854,7 @@ static void test_slhdsa_vectors(ADBG_Case_t *c, CK_SESSION_HANDLE session)
 			hash_params.pContext = (CK_BYTE_PTR)v->ctx;
 			hash_params.ulContextLen = v->ctx_len;
 			hash_params.hash = slhdsa_hash_of(v->prehash);
-			/*
-			 * CKM_HASH_SLH_DSA takes a SHA-2 hash from the
-			 * client, and PKCS#11 has no digest mechanism for
-			 * SHAKE
-			 */
+			/* PKCS#11 has no digest mechanism for SHAKE */
 			if (!hash_params.hash) {
 				skipped++;
 				continue;
@@ -19878,7 +19904,7 @@ next:
 	}
 
 	if (skipped)
-		Do_ADBG_Log("%zu HashSLH-DSA vectors skipped: their pre-hash is not SHA-2",
+		Do_ADBG_Log("%zu HashSLH-DSA vectors skipped: their pre-hash is SHAKE",
 			    skipped);
 }
 
