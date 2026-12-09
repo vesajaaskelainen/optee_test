@@ -12261,6 +12261,157 @@ out:
 }
 ADBG_CASE_DEFINE(regression, 4033, xtest_tee_test_4033,
 		 "Test TEE Internal API SLH-DSA (FIPS 205)");
+
+/*
+ * GP gives the size of an object and of an operation as a maximum: a
+ * post-quantum key of a smaller parameter set goes in an object or an
+ * operation allocated for a larger one, also stored and opened again.
+ */
+static void test_4037_mldsa(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t msg[] = "xtest smaller parameter set";
+	static uint8_t sig[4627];
+	const char *id = "xtest_4037_mldsa";
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	size_t sig_len = sizeof(sig);
+	bool stored = false;
+	uint32_t usage = 0;
+	uint32_t size = 0;
+
+	Do_ADBG_BeginSubCase(c, "ML-DSA-44 key, object and operations of 87");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLDSA_KEYPAIR, 87, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key, 44, NULL, 0)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_usage(c, s, key, &usage, &size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, size, ==, 44))
+		goto out;
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, 87, key, NULL, 0, msg,
+			      sizeof(msg), sig, &sig_len)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 2420) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_VERIFY, 87, key, NULL, 0, msg,
+			      sizeof(msg), sig, &sig_len)))
+		goto out;
+
+	/* Stored, it opens again as ML-DSA-44 */
+	if (!persist_and_reopen(c, s, &key, id, &stored) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_VERIFY, 87, key, NULL, 0, msg,
+			      sizeof(msg), sig, &sig_len)))
+		goto out;
+	sig_len = sizeof(sig);
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		mldsa_operate(c, s, TEE_MODE_SIGN, 87, key, NULL, 0, msg,
+			      sizeof(msg), sig, &sig_len));
+out:
+	drop_key(c, s, key, stored, id);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4037_mlkem(ADBG_Case_t *c, TEEC_Session *s)
+{
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	uint8_t ss1[32] = { };
+	uint8_t ss2[32] = { };
+	uint8_t ct[1568] = { };
+	size_t ct_len = sizeof(ct);
+	uint32_t usage = 0;
+	uint32_t size = 0;
+
+	Do_ADBG_BeginSubCase(c, "ML-KEM-768 key, object and operations of 1024");
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_MLKEM_KEYPAIR, 1024, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key, 768, NULL, 0)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_usage(c, s, key, &usage, &size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, size, ==, 768))
+		goto out;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_kem(c, s, TEE_MODE_ENCAPSULATE, 1024, key,
+			  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss1)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, ct_len, ==, 1088) &&
+	    ADBG_EXPECT_TEEC_SUCCESS(c,
+		mlkem_kem(c, s, TEE_MODE_DECAPSULATE, 1024, key,
+			  TEE_TYPE_GENERIC_SECRET, ct, &ct_len, ss2)))
+		ADBG_EXPECT_BUFFER(c, ss1, sizeof(ss1), ss2, sizeof(ss2));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void test_4037_slhdsa(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const uint8_t msg[] = "xtest smaller parameter set";
+	static uint8_t sig[SLHDSA_MAX_SIG_SIZE];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[2] = { };
+	size_t sig_len = sizeof(sig);
+	uint32_t usage = 0;
+	uint32_t size = 0;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "SLH-DSA-SHA2-128f key, object and operations of 256");
+	/* Parameter set 3 of FIPS 205 table 2, 11 is SHA2-256f */
+	slhdsa_add_ps(&n, attrs, 3);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, s,
+			TEE_TYPE_SLHDSA_KEYPAIR, 256, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, s, key, 128, attrs, n)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_get_object_usage(c, s, key, &usage, &size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, size, ==, 128))
+		goto out;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		slhdsa_operate(c, s, TEE_MODE_SIGN, 11, key, NULL, 0, msg,
+			       sizeof(msg), sig, &sig_len)) &&
+	    ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 17088))
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			slhdsa_operate(c, s, TEE_MODE_VERIFY, 11, key, NULL,
+				       0, msg, sizeof(msg), sig, &sig_len));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, s, key);
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
+static void xtest_tee_test_4037(ADBG_Case_t *c)
+{
+	TEEC_Session session = { };
+	uint32_t ret_orig = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLDSA,
+					   TEE_CRYPTO_ELEMENT_NONE))
+		test_4037_mldsa(c, &session);
+	else
+		Do_ADBG_Log("ML-DSA not supported: skip");
+	if (ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_MLKEM,
+					   TEE_CRYPTO_ELEMENT_NONE))
+		test_4037_mlkem(c, &session);
+	else
+		Do_ADBG_Log("ML-KEM not supported: skip");
+	if (ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_SLHDSA,
+					   TEE_CRYPTO_ELEMENT_NONE))
+		test_4037_slhdsa(c, &session);
+	else
+		Do_ADBG_Log("SLH-DSA not supported: skip");
+
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4037, xtest_tee_test_4037,
+		 "Test TEE Internal API post-quantum keys of a smaller parameter set");
 #endif /* TEE_ATTR_SLHDSA_PRIVATE_KEY && TEE_ALG_MLDSA && TEE_ALG_MLKEM */
 
 /*
