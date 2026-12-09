@@ -8574,3 +8574,167 @@ static void xtest_tee_test_4026(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4026, xtest_tee_test_4026,
 		 "GP v1.4 Panic masking and _PS functions");
+
+/*
+ * The core out of memory with panics masked: TEE_PopulateTransientObject()
+ * returns TEE_ERROR_OUT_OF_MEMORY instead of a panic, and the TA keeps
+ * working once memory is free again. The core heap is filled with
+ * transient objects of the TA, from large ones to the smallest, then given
+ * back one object at a time until an RSA key pair can be populated: each
+ * attempt on the way runs out of memory or succeeds, and the TA never
+ * dies.
+ */
+#define TEST_4038_MAX_FILLERS	4096
+
+static TEEC_Result fill_4038(ADBG_Case_t *c, TEEC_Session *s,
+			     TEE_ObjectHandle *filler, size_t *nfill,
+			     uint32_t type, uint32_t bits)
+{
+	TEEC_Result res = TEEC_SUCCESS;
+
+	while (*nfill < TEST_4038_MAX_FILLERS) {
+		res = ta_crypt_cmd_allocate_transient_object(c, s, type, bits,
+							     filler + *nfill);
+		if (res)
+			return res;
+		(*nfill)++;
+	}
+
+	return TEEC_ERROR_GENERIC;
+}
+
+/* Populate @o, giving the origin of an error to the caller */
+static TEEC_Result populate_4038(TEEC_Session *s, TEE_ObjectHandle o,
+				 const TEE_Attribute *attrs,
+				 uint32_t attr_count, uint32_t *ret_orig)
+{
+	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
+	TEEC_Result res = TEEC_ERROR_GENERIC;
+	uint8_t *buf = NULL;
+	size_t blen = 0;
+
+	res = pack_attrs(attrs, attr_count, &buf, &blen);
+	if (res)
+		return res;
+
+	op.params[0].value.a = (uint32_t)(uintptr_t)o;
+	op.params[1].tmpref.buffer = buf;
+	op.params[1].tmpref.size = blen;
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_VALUE_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT, TEEC_NONE,
+					 TEEC_NONE);
+	res = TEEC_InvokeCommand(s, TA_CRYPT_CMD_POPULATE_TRANSIENT_OBJECT, &op,
+				 ret_orig);
+	free(buf);
+
+	return res;
+}
+
+static void xtest_tee_test_4038(ADBG_Case_t *c)
+{
+	static TEE_ObjectHandle filler[TEST_4038_MAX_FILLERS];
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEE_Attribute attrs[8] = { };
+	TEEC_Session session = { };
+	TEEC_Result res = TEEC_SUCCESS;
+	size_t out_of_memory = 0;
+	size_t attr_count = 0;
+	uint32_t ret_orig = 0;
+	size_t nfill = 0;
+	bool state = false;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+#define ADD_4038(id, name) \
+	xtest_add_attr(&attr_count, attrs, id, ac_rsassa_vect1_ ## name, \
+		       sizeof(ac_rsassa_vect1_ ## name))
+	ADD_4038(TEE_ATTR_RSA_MODULUS, modulus);
+	ADD_4038(TEE_ATTR_RSA_PUBLIC_EXPONENT, pub_exp);
+	ADD_4038(TEE_ATTR_RSA_PRIVATE_EXPONENT, priv_exp);
+	ADD_4038(TEE_ATTR_RSA_PRIME1, prime1);
+	ADD_4038(TEE_ATTR_RSA_PRIME2, prime2);
+	ADD_4038(TEE_ATTR_RSA_EXPONENT1, exp1);
+	ADD_4038(TEE_ATTR_RSA_EXPONENT2, exp2);
+	ADD_4038(TEE_ATTR_RSA_COEFFICIENT, coeff);
+#undef ADD_4038
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, &session,
+			TEE_TYPE_RSA_KEYPAIR,
+			sizeof(ac_rsassa_vect1_modulus) * 8, &key)))
+		goto out;
+
+	/* Fill the core heap with large objects, then with small ones */
+	res = fill_4038(c, &session, filler, &nfill, TEE_TYPE_GENERIC_SECRET,
+			4096);
+	if (res == TEEC_ERROR_OUT_OF_MEMORY)
+		res = fill_4038(c, &session, filler, &nfill, TEE_TYPE_AES,
+				128);
+	if (res == TEEC_ERROR_OUT_OF_MEMORY)
+		res = fill_4038(c, &session, filler, &nfill,
+				TEE_TYPE_GENERIC_SECRET, 8);
+	if (res != TEEC_ERROR_OUT_OF_MEMORY) {
+		ADBG_EXPECT_TEEC_SUCCESS(c, res);
+		Do_ADBG_Log("Core heap not filled by %zu objects: skip", nfill);
+		goto free;
+	}
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mask_panics(&session, 1, &state)))
+		goto free;
+
+	/*
+	 * Give the heap back an object at a time until the key fits. With
+	 * the heap this full, the invocation itself may fail before it
+	 * reaches the TA: that is no answer of the TA, only a reason to give
+	 * more back.
+	 */
+	while (true) {
+		res = populate_4038(&session, key, attrs, attr_count,
+				    &ret_orig);
+		if (!res || res == TEEC_ERROR_TARGET_DEAD || !nfill)
+			break;
+		if (ret_orig == TEEC_ORIGIN_TRUSTED_APP) {
+			if (!ADBG_EXPECT_TEEC_RESULT(c,
+				TEEC_ERROR_OUT_OF_MEMORY, res))
+				break;
+			out_of_memory++;
+		}
+		ta_crypt_cmd_free_transient_object(c, &session,
+						   filler[--nfill]);
+	}
+	ADBG_EXPECT_TEEC_SUCCESS(c, res);
+	Do_ADBG_Log("Out of memory %zu times before the key fitted",
+		    out_of_memory);
+	ADBG_EXPECT_COMPARE_UNSIGNED(c, out_of_memory, >, 0);
+
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mask_panics(&session, 0, &state));
+
+free:
+	while (nfill)
+		ta_crypt_cmd_free_transient_object(c, &session,
+						   filler[--nfill]);
+
+	/* The TA lives, and populates a key with panics not masked */
+	ta_crypt_cmd_free_transient_object(c, &session, key);
+	key = TEE_HANDLE_NULL;
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, &session,
+			TEE_TYPE_RSA_KEYPAIR,
+			sizeof(ac_rsassa_vect1_modulus) * 8, &key)))
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_populate_transient_object(c, &session,
+							       key, attrs,
+							       attr_count));
+out:
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, &session, key);
+	TEEC_CloseSession(&session);
+}
+
+ADBG_CASE_DEFINE(regression, 4038, xtest_tee_test_4038,
+		 "Test TEE Internal API core out of memory with panics masked");
