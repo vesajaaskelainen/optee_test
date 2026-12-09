@@ -629,7 +629,7 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 		get_current_time(&t1);
 
 		update_stats(&stats, timespec_diff_ns(&t0, &t1));
-		if (n % (n0 / 10) == 0)
+		if (n0 < 10 || n % (n0 / 10) == 0)
 			vverbose("#");
 	}
 
