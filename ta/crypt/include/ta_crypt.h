@@ -672,9 +672,10 @@
 #define TA_CRYPT_CMD_RESTRICT_OBJECT_USAGE	85
 
 /*
- * Retrieve objectUsage using TEE_GetObjectInfo1().
+ * Retrieve objectUsage and objectSize using TEE_GetObjectInfo1().
  * in	params[0].value.a = object
  * out	params[1].value.a = objectUsage
+ * out	params[1].value.b = objectSize
  */
 #define TA_CRYPT_CMD_GET_OBJECT_USAGE		86
 
