@@ -8187,9 +8187,11 @@ ta_crypt_cmd_copy_object_attributes(ADBG_Case_t *c, TEEC_Session *s,
 	return res;
 }
 
+/* The usage of an object, and its size if size is not NULL */
 static TEEC_Result
 ta_crypt_cmd_get_object_usage(ADBG_Case_t *c, TEEC_Session *s,
-			      TEE_ObjectHandle object, uint32_t *usage)
+			      TEE_ObjectHandle object, uint32_t *usage,
+			      uint32_t *size)
 {
 	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
 	TEEC_Result res = TEEC_ERROR_GENERIC;
@@ -8212,6 +8214,8 @@ ta_crypt_cmd_get_object_usage(ADBG_Case_t *c, TEEC_Session *s,
 	}
 
 	*usage = op.params[1].value.a;
+	if (size)
+		*size = op.params[1].value.b;
 
 	return res;
 }
@@ -8266,14 +8270,16 @@ static void xtest_tee_test_4021(ADBG_Case_t *c)
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		goto out;
 
-	res = ta_crypt_cmd_get_object_usage(c, &session, src, &usage);
+	res = ta_crypt_cmd_get_object_usage(c, &session, src, &usage,
+					    NULL);
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		goto out;
 
 	if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, usage, ==, src_usage))
 		goto out;
 
-	res = ta_crypt_cmd_get_object_usage(c, &session, dst, &usage);
+	res = ta_crypt_cmd_get_object_usage(c, &session, dst, &usage,
+					    NULL);
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		goto out;
 
@@ -8284,7 +8290,8 @@ static void xtest_tee_test_4021(ADBG_Case_t *c)
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		goto out;
 
-	res = ta_crypt_cmd_get_object_usage(c, &session, dst, &usage);
+	res = ta_crypt_cmd_get_object_usage(c, &session, dst, &usage,
+					    NULL);
 	if (ADBG_EXPECT_TEEC_SUCCESS(c, res))
 		ADBG_EXPECT_COMPARE_UNSIGNED(c, usage, ==, dst_usage);
 
@@ -10938,6 +10945,8 @@ static void ed448_add_params(const struct xtest_ed448_vect *v,
 static bool ed448_sign_vect(ADBG_Case_t *c, TEEC_Session *s,
 			    const struct xtest_ed448_vect *v)
 {
+	uint32_t usage = 0;
+	uint32_t size = 0;
 	TEE_OperationHandle op = TEE_HANDLE_NULL;
 	TEE_ObjectHandle key = TEE_HANDLE_NULL;
 	TEE_Attribute key_attrs[2] = { };
@@ -10960,6 +10969,12 @@ static bool ed448_sign_vect(ADBG_Case_t *c, TEEC_Session *s,
 		return false;
 	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448, TEE_TYPE_ED448_KEYPAIR,
 					    key_attrs, num_key_attrs, &key)))
+		goto out;
+	/* No attribute gives the size: the TEE knows it from the type */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_usage(c, s, key, &usage,
+						      &size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, size, ==, 448))
 		goto out;
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
 			ta_crypt_cmd_set_operation_key(c, s, op, key)))
@@ -11187,6 +11202,8 @@ ADBG_CASE_DEFINE(regression, 4029, xtest_tee_test_4029,
 static bool x448_derive_vect(ADBG_Case_t *c, TEEC_Session *s,
 			     const struct xtest_x448_vect *v)
 {
+	uint32_t usage = 0;
+	uint32_t size = 0;
 	TEE_OperationHandle op = TEE_HANDLE_NULL;
 	TEE_ObjectHandle key = TEE_HANDLE_NULL;
 	TEE_ObjectHandle sv = TEE_HANDLE_NULL;
@@ -11207,6 +11224,12 @@ static bool x448_derive_vect(ADBG_Case_t *c, TEEC_Session *s,
 		return false;
 	if (!ADBG_EXPECT_TRUE(c, create_key(c, s, 448, TEE_TYPE_X448_KEYPAIR,
 					    attrs, num_attrs, &key)))
+		goto out;
+	/* No attribute gives the size: the TEE knows it from the type */
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_get_object_usage(c, s, key, &usage,
+						      &size)) ||
+	    !ADBG_EXPECT_COMPARE_UNSIGNED(c, size, ==, 448))
 		goto out;
 	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
 			ta_crypt_cmd_set_operation_key(c, s, op, key)))

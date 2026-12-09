@@ -558,7 +558,7 @@ TEE_Result ta_entry_get_object_usage(uint32_t param_type,
 	res = TEE_GetObjectInfo1(object, &info);
 	if (!res) {
 		params[1].value.a = info.objectUsage;
-		params[1].value.b = 0;
+		params[1].value.b = info.objectSize;
 	}
 
 	return res;
