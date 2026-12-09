@@ -12412,6 +12412,108 @@ static void xtest_tee_test_4037(ADBG_Case_t *c)
 }
 ADBG_CASE_DEFINE(regression, 4037, xtest_tee_test_4037,
 		 "Test TEE Internal API post-quantum keys of a smaller parameter set");
+
+/*
+ * The core out of memory with panics masked: TEE_AsymmetricSignDigest()
+ * returns TEE_ERROR_OUT_OF_MEMORY instead of a panic, and the TA keeps
+ * working once memory is free again. The core heap is filled with
+ * transient objects of the TA, leaving room for the invocations but not
+ * for an SLH-DSA signature.
+ */
+#define TEST_4038_MAX_FILLERS	2048
+#define TEST_4038_HEADROOM	4
+
+static void xtest_tee_test_4038(ADBG_Case_t *c)
+{
+	static const uint8_t msg[] = "xtest core out of memory";
+	static TEE_ObjectHandle filler[TEST_4038_MAX_FILLERS];
+	static uint8_t sig[SLHDSA_MAX_SIG_SIZE];
+	TEE_OperationHandle op = TEE_HANDLE_NULL;
+	TEE_ObjectHandle key = TEE_HANDLE_NULL;
+	TEEC_Session session = { };
+	TEE_Attribute attrs[2] = { };
+	size_t sig_len = sizeof(sig);
+	TEEC_Result res = TEEC_SUCCESS;
+	uint32_t ret_orig = 0;
+	size_t nfill = 0;
+	bool state = false;
+	size_t n = 0;
+	size_t k = 0;
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		xtest_teec_open_session(&session, &crypt_user_ta_uuid, NULL,
+					&ret_orig)))
+		return;
+
+	if (!ta_crypt_cmd_is_algo_supported(c, &session, TEE_ALG_SLHDSA,
+					    TEE_CRYPTO_ELEMENT_NONE)) {
+		Do_ADBG_Log("SLH-DSA not supported: skip");
+		goto out;
+	}
+
+	/* SLH-DSA-SHA2-128f, 17088-byte signatures */
+	slhdsa_add_ps(&n, attrs, 3);
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_transient_object(c, &session,
+			TEE_TYPE_SLHDSA_KEYPAIR, 128, &key)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_generate_key(c, &session, key, 128, attrs, n)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_allocate_operation(c, &session, &op,
+						TEE_ALG_SLHDSA,
+						TEE_MODE_SIGN, 128)) ||
+	    !ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_set_operation_key(c, &session, op, key)))
+		goto out;
+
+	/* Fill the core heap, then give some of it back for invocations */
+	while (nfill < TEST_4038_MAX_FILLERS) {
+		res = ta_crypt_cmd_allocate_transient_object(c, &session,
+							     TEE_TYPE_GENERIC_SECRET,
+							     4096,
+							     filler + nfill);
+		if (res)
+			break;
+		nfill++;
+	}
+	if (res != TEEC_ERROR_OUT_OF_MEMORY) {
+		ADBG_EXPECT_TEEC_SUCCESS(c, res);
+		Do_ADBG_Log("Core heap not filled by %zu objects: skip", nfill);
+		goto free;
+	}
+	for (k = 0; nfill && k < TEST_4038_HEADROOM; k++)
+		ta_crypt_cmd_free_transient_object(c, &session,
+						   filler[--nfill]);
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mask_panics(&session, 1, &state)))
+		goto free;
+	ADBG_EXPECT_TEEC_RESULT(c, TEEC_ERROR_OUT_OF_MEMORY,
+		ta_crypt_cmd_asymmetric_sign(c, &session, op, NULL, 0, msg,
+					     sizeof(msg), sig, &sig_len));
+	ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mask_panics(&session, 0, &state));
+
+free:
+	while (nfill)
+		ta_crypt_cmd_free_transient_object(c, &session,
+						   filler[--nfill]);
+
+	/* The TA lives, and signs once there is memory */
+	sig_len = sizeof(sig);
+	if (ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_asymmetric_sign(c, &session, op, NULL, 0, msg,
+					     sizeof(msg), sig, &sig_len)))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, sig_len, ==, 17088);
+out:
+	if (op != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_operation(c, &session, op);
+	if (key != TEE_HANDLE_NULL)
+		ta_crypt_cmd_free_transient_object(c, &session, key);
+	TEEC_CloseSession(&session);
+}
+ADBG_CASE_DEFINE(regression, 4038, xtest_tee_test_4038,
+		 "Test TEE Internal API core out of memory with panics masked");
 #endif /* TEE_ATTR_SLHDSA_PRIVATE_KEY && TEE_ALG_MLDSA && TEE_ALG_MLKEM */
 
 /*
