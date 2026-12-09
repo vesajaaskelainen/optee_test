@@ -5,6 +5,7 @@
 
 #include <fcntl.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,15 @@ static TEEC_SharedMemory out_shm = {
 static TEEC_SharedMemory hash_shm = {
 	.flags = TEEC_MEM_INPUT | TEEC_MEM_OUTPUT
 };
+
+/* The largest signature: SLH-DSA-SHA2-256f and SLH-DSA-SHAKE-256f */
+#define PQC_MAX_OUT_SIZE	49856
+
+/* SLH-DSA parameter set: hash family and optimization of FIPS 205 */
+#define SLHDSA_SHA2	0
+#define SLHDSA_SHAKE	1
+#define SLHDSA_SMALL	0
+#define SLHDSA_FAST	1
 
 static void errx(const char *msg, TEEC_Result res, uint32_t *orig)
 {
@@ -155,12 +165,24 @@ static void usage(const char *progname, uint32_t width_bits, uint32_t main_algo,
 	fprintf(stderr, "                   RSASSA_PKCS1_PSS_MGF1_SHA512_SIGN, RSASSA_PKCS1_PSS_MGF1_SHA512_VERIFY\n");
 	fprintf(stderr, "                   ECDSA_SIGN, ECDSA_VERIFY, ECDH, X25519, SM2_GENKEYPAIR, SM2_VERIFY\n");
 	fprintf(stderr, "                   SM2_ENCRYPT, SM2_DECRYPT\n");
+	fprintf(stderr, "                   MLDSA_GENKEYPAIR, MLDSA_SIGN, MLDSA_VERIFY\n");
+	fprintf(stderr, "                   MLKEM_GENKEYPAIR, MLKEM_ENCAPSULATE,\n");
+	fprintf(stderr, "                   MLKEM_DECAPSULATE\n");
+	fprintf(stderr, "                   SLHDSA_GENKEYPAIR, SLHDSA_SIGN, SLHDSA_VERIFY\n");
 	fprintf(stderr, "  -l LOOP          Inner loop iterations [%u]\n", l);
 	fprintf(stderr, "  -n LOOP          Outer test loop iterations [%u]\n", n);
 	fprintf(stderr, "  -r|--random      Get input data from /dev/urandom (default: all zeros)\n");
-	fprintf(stderr, "  -k SIZE          Plaintext byte length [%u]\n", size);
+	fprintf(stderr, "  -k SIZE          Plaintext byte length, message byte length for\n");
+	fprintf(stderr, "                   ML-DSA and SLH-DSA [%u]\n", size);
 	fprintf(stderr, "  -d WIDTH_BITS    Private key size in bits [%u]\n", width_bits);
 	fprintf(stderr, "                   ECC: 192, 224, 256, 384 or 521, DH: <= 2048, RSA: <= 4096\n");
+	fprintf(stderr, "                   ML-DSA: 44, 65 or 87, ML-KEM: 512, 768 or 1024,\n");
+	fprintf(stderr, "                   SLH-DSA: 128, 192 or 256 (n in bits)\n");
+	fprintf(stderr, "  -p SET           Parameter set, sets -d too: ML-DSA-65, ML-KEM-768,\n");
+	fprintf(stderr, "                   SLH-DSA-SHA2-128s, SLH-DSA-SHAKE-256f, ...\n");
+	fprintf(stderr, "  --shake          SLH-DSA with SHAKE (default: SHA2)\n");
+	fprintf(stderr, "  --fast           SLH-DSA \"f\" set, fast signing\n");
+	fprintf(stderr, "                   (default: \"s\", small signatures)\n");
 	fprintf(stderr, "  -s SALT_LEN      Salt length in bytes (only when ALGO is one of RSA SSA_PKCS1_PSS_*)[%u]\n", salt_len);
 	fprintf(stderr, "  -w|--warmup SEC  Warm-up time in seconds: execute a busy loop before [%d]\n", warmup);
 	fprintf(stderr, "  -v               Be verbose (use twice for greater effect)\n");
@@ -176,11 +198,18 @@ static void allocate_shm(TEEC_SharedMemory *shm, size_t sz)
 	check_res(res, "TEEC_AllocateSharedMemory()", NULL);
 }
 
+static bool is_pqc(uint32_t main_algo)
+{
+	return main_algo == ALGO_MLDSA || main_algo == ALGO_MLKEM ||
+	       main_algo == ALGO_SLHDSA;
+}
+
 /* initial test buffer allocation (eventual registering to TEEC) */
-static void alloc_buffers(size_t sz)
+static void alloc_buffers(size_t sz, uint32_t main_algo)
 {
 	allocate_shm(&in_shm, sz);
-	allocate_shm(&out_shm, TEE_MAX_OUT_SIZE);
+	allocate_shm(&out_shm, is_pqc(main_algo) ? PQC_MAX_OUT_SIZE :
+						   TEE_MAX_OUT_SIZE);
 	allocate_shm(&hash_shm, TEE_MAX_HASH_SIZE);
 }
 
@@ -323,9 +352,12 @@ static void prepare_keypair(int width_bits, uint8_t *buf, size_t blen,
 	check_res(res, "TEEC_InvokeCommand()", &ret_origin);
 }
 
-static void prepare_enc_sign(uint32_t size, uint32_t mode,
+static void prepare_enc_sign(uint32_t size, uint32_t mode, uint32_t main_algo,
 			     uint8_t *buf, uint32_t blen)
 {
+	/* ML-DSA and SLH-DSA sign the message, not a digest of it */
+	bool msg = mode == MODE_DECRYPT || is_pqc(main_algo);
+
 	uint32_t cmd = TA_CRYPTO_PERF_CMD_ASYM_PREPARE_ENC_SIGN;
 	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
 	TEEC_Result res = TEEC_ERROR_GENERIC;
@@ -335,10 +367,8 @@ static void prepare_enc_sign(uint32_t size, uint32_t mode,
 					 TEEC_MEMREF_PARTIAL_OUTPUT,
 					 TEEC_VALUE_INPUT,
 					 TEEC_MEMREF_TEMP_INPUT);
-	op.params[0].memref.parent = (mode == MODE_DECRYPT) ?
-				     &in_shm : &hash_shm;
-	op.params[0].memref.size = (mode == MODE_DECRYPT) ?
-				   size : hash_shm.size;
+	op.params[0].memref.parent = msg ? &in_shm : &hash_shm;
+	op.params[0].memref.size = msg ? size : hash_shm.size;
 	op.params[1].memref.parent = &out_shm;
 	op.params[1].memref.size = out_shm.size;
 	op.params[2].value.a = mode;
@@ -398,7 +428,8 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 			      uint32_t l, int is_random, uint32_t warmup,
 			      uint32_t verbosity, uint32_t width_bits,
 			      uint32_t main_algo, uint32_t salt_len,
-			      uint32_t algo)
+			      uint32_t algo, uint32_t slhdsa_hash,
+			      uint32_t slhdsa_opt)
 {
 	TEEC_Operation op = TEEC_OPERATION_INITIALIZER;
 	uint32_t cmd = TA_CRYPTO_PERF_CMD_ASYM_PROCESS;
@@ -430,7 +461,7 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 
 	open_ta();
 
-	alloc_buffers(size);
+	alloc_buffers(size, main_algo);
 	if (is_random == CRYPTO_USE_ZEROS)
 		memset((uint8_t *)in_shm.buffer, 0, size);
 	else
@@ -465,6 +496,18 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 	case ALGO_X25519:
 		width_bits = WIDTH_BITS_25519;
 		break;
+#ifdef TEE_ATTR_SLHDSA_PRIVATE_KEY
+	case ALGO_SLHDSA:
+		xtest_add_attr_value(&param_count, params, TEE_ATTR_HASH_TYPE,
+				     slhdsa_hash == SLHDSA_SHAKE ?
+				     TEE_ALG_SHAKE256 : TEE_ALG_SHA256, 0);
+		xtest_add_attr_value(&param_count, params,
+				     TEE_ATTR_OPTIMIZATION,
+				     slhdsa_opt == SLHDSA_FAST ?
+				     TEE_ATTR_SLHDSA_FAST :
+				     TEE_ATTR_SLHDSA_SMALL, 0);
+		break;
+#endif
 	default:
 		break;
 	}
@@ -487,8 +530,17 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 	} else {
 		prepare_keypair(width_bits, buf, blen, mode, algo, main_algo);
 
-		if (mode == MODE_SIGN || mode == MODE_VERIFY)
+		if (is_pqc(main_algo)) {
+			/*
+			 * The attributes chose the parameter set of the key,
+			 * the operations take none
+			 */
+			free(buf);
+			buf = NULL;
+			blen = 0;
+		} else if (mode == MODE_SIGN || mode == MODE_VERIFY) {
 			prepare_hash(size, main_algo);
+		}
 
 		if (main_algo == ALGO_RSA && algo >= RSASSA_PKCS1_PSS_MGF1_SHA1) {
 			params[0].attributeID = TEE_ATTR_RSA_PSS_SALT_LENGTH;
@@ -519,22 +571,32 @@ static int asym_perf_run_test(int mode, size_t size, uint32_t n,
 			op.params[2].memref.size = out_shm.size;
 			break;
 		case MODE_SIGN:
-			op.params[1].memref.parent = &hash_shm;
-			op.params[1].memref.size = hash_shm.size;
+			if (is_pqc(main_algo)) {
+				op.params[1].memref.parent = &in_shm;
+				op.params[1].memref.size = size;
+			} else {
+				op.params[1].memref.parent = &hash_shm;
+				op.params[1].memref.size = hash_shm.size;
+			}
 			op.params[2].memref.parent = &out_shm;
 			op.params[2].memref.size = out_shm.size;
 			break;
 		case MODE_DECRYPT:
-			prepare_enc_sign(size, mode, buf, blen);
+			prepare_enc_sign(size, mode, main_algo, buf, blen);
 			op.params[1].memref.parent = &out_shm;
 			op.params[1].memref.size = out_shm.size;
 			op.params[2].memref.parent = &in_shm;
 			op.params[2].memref.size = size;
 			break;
 		case MODE_VERIFY:
-			prepare_enc_sign(size, mode, buf, blen);
-			op.params[1].memref.parent = &hash_shm;
-			op.params[1].memref.size = hash_shm.size;
+			prepare_enc_sign(size, mode, main_algo, buf, blen);
+			if (is_pqc(main_algo)) {
+				op.params[1].memref.parent = &in_shm;
+				op.params[1].memref.size = size;
+			} else {
+				op.params[1].memref.parent = &hash_shm;
+				op.params[1].memref.size = hash_shm.size;
+			}
 			op.params[2].memref.parent = &out_shm;
 			op.params[2].memref.size = out_shm.size;
 			break;
@@ -710,6 +772,38 @@ static int check_rsa_hash_params(uint32_t crypto_algo, int width_bits, int size,
 	}
 }
 
+/*
+ * A parameter set by its FIPS 203, 204 or 205 name: ML-DSA-65, ML-KEM-768,
+ * SLH-DSA-SHA2-128s, SLH-DSA-SHAKE-256f, ...
+ */
+static int parse_param_set(const char *name, int *main_algo, int *width_bits,
+			   uint32_t *slhdsa_hash, uint32_t *slhdsa_opt)
+{
+	char opt = 0;
+	int n = 0;
+
+	if (sscanf(name, "ML-DSA-%d", &n) == 1 &&
+	    (n == 44 || n == 65 || n == 87)) {
+		*main_algo = ALGO_MLDSA;
+	} else if (sscanf(name, "ML-KEM-%d", &n) == 1 &&
+		   (n == 512 || n == 768 || n == 1024)) {
+		*main_algo = ALGO_MLKEM;
+	} else if ((sscanf(name, "SLH-DSA-SHA2-%d%c", &n, &opt) == 2 ||
+		    sscanf(name, "SLH-DSA-SHAKE-%d%c", &n, &opt) == 2) &&
+		   (n == 128 || n == 192 || n == 256) &&
+		   (opt == 's' || opt == 'f')) {
+		*main_algo = ALGO_SLHDSA;
+		*slhdsa_hash = strncmp(name, "SLH-DSA-SHAKE-", 14) ?
+			       SLHDSA_SHA2 : SLHDSA_SHAKE;
+		*slhdsa_opt = opt == 'f' ? SLHDSA_FAST : SLHDSA_SMALL;
+	} else {
+		return -1;
+	}
+	*width_bits = n;
+
+	return 0;
+}
+
 int asym_perf_runner_cmd_parser(int argc, char *argv[])
 {
 	int verbosity = CRYPTO_DEF_VERBOSITY;
@@ -723,6 +817,9 @@ int asym_perf_runner_cmd_parser(int argc, char *argv[])
 	int crypto_algo = -1;
 	int size = 256;
 	int salt_len = 0;
+	uint32_t slhdsa_hash = SLHDSA_SHA2;
+	uint32_t slhdsa_opt = SLHDSA_SMALL;
+	const char *param_set = NULL;
 	int i = 0;
 
 	/* Parse command line */
@@ -926,6 +1023,42 @@ int asym_perf_runner_cmd_parser(int argc, char *argv[])
 				main_algo = ALGO_SM2;
 				width_bits = 256;
 				mode = MODE_DECRYPT;
+			} else if (!strcasecmp(argv[i], "MLDSA_GENKEYPAIR")) {
+				main_algo = ALGO_MLDSA;
+				width_bits = 65;
+				mode = MODE_GENKEYPAIR;
+			} else if (!strcasecmp(argv[i], "MLDSA_SIGN")) {
+				main_algo = ALGO_MLDSA;
+				width_bits = 65;
+				mode = MODE_SIGN;
+			} else if (!strcasecmp(argv[i], "MLDSA_VERIFY")) {
+				main_algo = ALGO_MLDSA;
+				width_bits = 65;
+				mode = MODE_VERIFY;
+			} else if (!strcasecmp(argv[i], "MLKEM_GENKEYPAIR")) {
+				main_algo = ALGO_MLKEM;
+				width_bits = 768;
+				mode = MODE_GENKEYPAIR;
+			} else if (!strcasecmp(argv[i], "MLKEM_ENCAPSULATE")) {
+				main_algo = ALGO_MLKEM;
+				width_bits = 768;
+				mode = MODE_ENCRYPT;
+			} else if (!strcasecmp(argv[i], "MLKEM_DECAPSULATE")) {
+				main_algo = ALGO_MLKEM;
+				width_bits = 768;
+				mode = MODE_DECRYPT;
+			} else if (!strcasecmp(argv[i], "SLHDSA_GENKEYPAIR")) {
+				main_algo = ALGO_SLHDSA;
+				width_bits = 128;
+				mode = MODE_GENKEYPAIR;
+			} else if (!strcasecmp(argv[i], "SLHDSA_SIGN")) {
+				main_algo = ALGO_SLHDSA;
+				width_bits = 128;
+				mode = MODE_SIGN;
+			} else if (!strcasecmp(argv[i], "SLHDSA_VERIFY")) {
+				main_algo = ALGO_SLHDSA;
+				width_bits = 128;
+				mode = MODE_VERIFY;
 			} else {
 				fprintf(stderr, "%s, invalid main_algo\n",
 					argv[0]);
@@ -950,6 +1083,13 @@ int asym_perf_runner_cmd_parser(int argc, char *argv[])
 		} else if (!strcmp(argv[i], "-s")) {
 			NEXT_ARG(i);
 			salt_len = atoi(argv[i]);
+		} else if (!strcmp(argv[i], "-p")) {
+			NEXT_ARG(i);
+			param_set = argv[i];
+		} else if (!strcmp(argv[i], "--shake")) {
+			slhdsa_hash = SLHDSA_SHAKE;
+		} else if (!strcmp(argv[i], "--fast")) {
+			slhdsa_opt = SLHDSA_FAST;
 		} else if (!strcmp(argv[i], "-v")) {
 			verbosity++;
 		} else if (!strcmp(argv[i], "--warmup") ||
@@ -959,6 +1099,19 @@ int asym_perf_runner_cmd_parser(int argc, char *argv[])
 		} else {
 			fprintf(stderr, "%s: invalid argument: %s\n",
 				argv[0], argv[i]);
+			USAGE();
+			return 1;
+		}
+	}
+
+	if (param_set) {
+		int set_algo = 0;
+
+		if (parse_param_set(param_set, &set_algo, &width_bits,
+				    &slhdsa_hash, &slhdsa_opt) ||
+		    set_algo != main_algo) {
+			fprintf(stderr, "%s: %s: not a parameter set of the algorithm\n",
+				argv[0], param_set);
 			USAGE();
 			return 1;
 		}
@@ -979,10 +1132,12 @@ int asym_perf_runner_cmd_parser(int argc, char *argv[])
 		}
 	}
 
-	if (mode == MODE_GENKEYPAIR || main_algo == ALGO_SM2)
+	if ((mode == MODE_GENKEYPAIR && !is_pqc(main_algo)) ||
+	    main_algo == ALGO_SM2)
 		size = BITS_TO_BYTES(width_bits);
 
 	return asym_perf_run_test(mode, size, n, l, is_random, warmup,
 				  verbosity, width_bits, main_algo,
-				  salt_len, crypto_algo);
+				  salt_len, crypto_algo, slhdsa_hash,
+				  slhdsa_opt);
 }

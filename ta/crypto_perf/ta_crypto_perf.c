@@ -31,6 +31,8 @@ static TEE_OperationHandle crypto_op;
 static uint32_t algo;
 static TEE_OperationHandle crypto_op_enc_sign = TEE_HANDLE_NULL;
 static TEE_ObjectHandle crypto_obj = TEE_HANDLE_NULL;
+/* The shared secret of a key encapsulation */
+static TEE_ObjectHandle kem_secret = TEE_HANDLE_NULL;
 static TEE_Attribute *asym_perf_attrs;
 static uint32_t asym_perf_attr_count;
 static uint8_t *crypto_buf;
@@ -663,6 +665,24 @@ static TEE_Result get_algo(uint32_t tee_type, uint32_t mode,
 			EMSG("ECDSA error mode");
 			res = TEE_ERROR_BAD_PARAMETERS;
 		}
+#ifdef TEE_ALG_MLDSA
+	} else if (tee_type == ALGO_MLDSA) {
+		if (mode != MODE_SIGN && mode != MODE_VERIFY)
+			return TEE_ERROR_BAD_PARAMETERS;
+		algo = TEE_ALG_MLDSA;
+#endif
+#ifdef TEE_ALG_MLKEM
+	} else if (tee_type == ALGO_MLKEM) {
+		if (mode != MODE_ENCRYPT && mode != MODE_DECRYPT)
+			return TEE_ERROR_BAD_PARAMETERS;
+		algo = TEE_ALG_MLKEM;
+#endif
+#ifdef TEE_ALG_SLHDSA
+	} else if (tee_type == ALGO_SLHDSA) {
+		if (mode != MODE_SIGN && mode != MODE_VERIFY)
+			return TEE_ERROR_BAD_PARAMETERS;
+		algo = TEE_ALG_SLHDSA;
+#endif
 	} else if (tee_type == ALGO_SM2) {
 		if (mode == MODE_ENCRYPT || mode == MODE_DECRYPT) {
 			algo = TEE_ALG_SM2_PKE;
@@ -692,6 +712,18 @@ static uint32_t get_keypair_type(uint32_t value, uint32_t mode)
 		return TEE_TYPE_ECDH_KEYPAIR;
 	case ALGO_X25519:
 		return TEE_TYPE_X25519_KEYPAIR;
+#ifdef TEE_ALG_MLDSA
+	case ALGO_MLDSA:
+		return TEE_TYPE_MLDSA_KEYPAIR;
+#endif
+#ifdef TEE_ALG_MLKEM
+	case ALGO_MLKEM:
+		return TEE_TYPE_MLKEM_KEYPAIR;
+#endif
+#ifdef TEE_ALG_SLHDSA
+	case ALGO_SLHDSA:
+		return TEE_TYPE_SLHDSA_KEYPAIR;
+#endif
 	case ALGO_SM2:
 		if (mode == MODE_ENCRYPT || mode == MODE_DECRYPT) {
 			return TEE_TYPE_SM2_PKE_KEYPAIR;
@@ -706,6 +738,75 @@ static uint32_t get_keypair_type(uint32_t value, uint32_t mode)
 		return TEE_TYPE_ILLEGAL_VALUE;
 	}
 }
+
+#define KEM_SECRET_BITS	256
+
+#ifdef TEE_ALG_MLKEM
+static bool is_kem(void)
+{
+	return algo == TEE_ALG_MLKEM;
+}
+
+/*
+ * The operation mode: the asymmetric cipher modes stand for encapsulation
+ * and decapsulation with a key encapsulation mechanism
+ */
+static uint32_t get_op_mode(uint32_t mode)
+{
+	if (is_kem()) {
+		if (mode == MODE_ENCRYPT)
+			return TEE_MODE_ENCAPSULATE;
+		if (mode == MODE_DECRYPT)
+			return TEE_MODE_DECAPSULATE;
+	}
+	return mode;
+}
+
+static TEE_Result kem_encapsulate(TEE_OperationHandle op, void *ct,
+				  size_t *ct_len)
+{
+	TEE_Result res = TEE_EncapsulateKey(op, KEM_SECRET_BITS,
+					    asym_perf_attrs,
+					    asym_perf_attr_count, ct, ct_len,
+					    kem_secret);
+
+	TEE_ResetTransientObject(kem_secret);
+	return res;
+}
+
+static TEE_Result kem_decapsulate(const void *ct, size_t ct_len)
+{
+	TEE_Result res = TEE_DecapsulateKey(crypto_op, KEM_SECRET_BITS,
+					    asym_perf_attrs,
+					    asym_perf_attr_count, ct, ct_len,
+					    kem_secret);
+
+	TEE_ResetTransientObject(kem_secret);
+	return res;
+}
+#else
+static bool is_kem(void)
+{
+	return false;
+}
+
+static uint32_t get_op_mode(uint32_t mode)
+{
+	return mode;
+}
+
+static TEE_Result kem_encapsulate(TEE_OperationHandle op __unused,
+				  void *ct __unused, size_t *ct_len __unused)
+{
+	return TEE_ERROR_NOT_SUPPORTED;
+}
+
+static TEE_Result kem_decapsulate(const void *ct __unused,
+				  size_t ct_len __unused)
+{
+	return TEE_ERROR_NOT_SUPPORTED;
+}
+#endif
 
 TEE_Result cmd_asym_prepare_attrs(uint32_t param_types,
 				  TEE_Param params[TEE_NUM_PARAMS])
@@ -793,6 +894,20 @@ TEE_Result cmd_asym_process_rsa_ecc(uint32_t param_types,
 
 	n = params[0].value.a;
 	mode = params[0].value.b;
+
+	if (is_kem()) {
+		while (n--) {
+			if (mode == MODE_ENCRYPT)
+				res = kem_encapsulate(crypto_op,
+						      params[2].memref.buffer,
+						      &dummy_size);
+			else
+				res = kem_decapsulate(params[1].memref.buffer,
+						      params[1].memref.size);
+			CHECK(res, "TEE processing failed", break;);
+		}
+		return res;
+	}
 
 	if (mode == MODE_VERIFY) {
 		while (n--) {
@@ -889,15 +1004,24 @@ TEE_Result cmd_asym_prepare_keypair(uint32_t param_types,
 	CHECK(res, "TEE_GenerateKey()", goto out;);
 
 	cmd_clean_res();
-	res = TEE_AllocateOperation(&crypto_op, algo, mode, width_bits);
+	res = TEE_AllocateOperation(&crypto_op, algo, get_op_mode(mode),
+				    width_bits);
 	CHECK(res, "TEE_AllocateOperation()", goto out;);
 
 	res = TEE_SetOperationKey(crypto_op, crypto_obj);
 	CHECK(res, "TEE_SetOperationKey()", goto out;);
 
+	if (is_kem()) {
+		res = TEE_AllocateTransientObject(TEE_TYPE_GENERIC_SECRET,
+						  KEM_SECRET_BITS,
+						  &kem_secret);
+		CHECK(res, "TEE_AllocateTransientObject()", goto out;);
+	}
+
 	if (mode == MODE_DECRYPT) {
 		res = TEE_AllocateOperation(&crypto_op_enc_sign, algo,
-					    MODE_ENCRYPT, width_bits);
+					    get_op_mode(MODE_ENCRYPT),
+					    width_bits);
 		CHECK(res, "TEE_AllocateOperation()", goto out;);
 
 		res = TEE_SetOperationKey(crypto_op_enc_sign, crypto_obj);
@@ -969,7 +1093,11 @@ TEE_Result cmd_asym_prepare_enc_sign(uint32_t param_types,
 	if (res != TEE_SUCCESS)
 		return res;
 
-	if (mode == MODE_DECRYPT)
+	if (mode == MODE_DECRYPT && is_kem())
+		res = kem_encapsulate(crypto_op_enc_sign,
+				      params[1].memref.buffer,
+				      &params[1].memref.size);
+	else if (mode == MODE_DECRYPT)
 		res = TEE_AsymmetricEncrypt(crypto_op_enc_sign, NULL, 0,
 					    params[0].memref.buffer,
 					    params[0].memref.size,
@@ -1008,5 +1136,9 @@ void cmd_clean_res(void)
 	if (crypto_op_enc_sign) {
 		TEE_FreeOperation(crypto_op_enc_sign);
 		crypto_op_enc_sign = TEE_HANDLE_NULL;
+	}
+	if (kem_secret) {
+		TEE_FreeTransientObject(kem_secret);
+		kem_secret = TEE_HANDLE_NULL;
 	}
 }
