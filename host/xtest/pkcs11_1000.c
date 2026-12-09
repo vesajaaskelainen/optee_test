@@ -3279,6 +3279,7 @@ static void xtest_pkcs11_test_1012(ADBG_Case_t *c)
 	CK_OBJECT_CLASS g_class = ~0;
 	uint8_t g_value[128] = { 0 };
 	CK_MECHANISM_TYPE g_mecha_list[10] = { 0 };
+	CK_ATTRIBUTE get_mecha_query = { CKA_ALLOWED_MECHANISMS, NULL, 0 };
 
 	uint8_t *data_ptr = NULL;
 
@@ -3543,6 +3544,19 @@ static void xtest_pkcs11_test_1012(ADBG_Case_t *c)
 		if (!ADBG_EXPECT_COMPARE_UNSIGNED(c, data_ptr[i], ==, 0xCC))
 			break;
 
+	Do_ADBG_EndSubCase(c, NULL);
+
+	/*
+	 * Sub test: size query of the allowed mechanisms, with a length but
+	 * no buffer
+	 */
+	Do_ADBG_BeginSubCase(c, "Get Attribute - query size of allowed mechanisms");
+	get_mecha_query.pValue = NULL;
+	get_mecha_query.ulValueLen = sizeof(g_mecha_list);
+	rv = C_GetAttributeValue(session, key_hdl, &get_mecha_query, 1);
+	if (ADBG_EXPECT_CK_OK(c, rv))
+		ADBG_EXPECT_COMPARE_UNSIGNED(c, get_mecha_query.ulValueLen, ==,
+					     sizeof(secret_allowed_mecha));
 	Do_ADBG_EndSubCase(c, NULL);
 
 out:
