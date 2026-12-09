@@ -115,6 +115,9 @@ enum asym_algorithm {
 	ALGO_ECDH = 4,
 	ALGO_X25519 = 5,
 	ALGO_SM2 = 6,
+	ALGO_MLDSA = 7,
+	ALGO_MLKEM = 8,
+	ALGO_SLHDSA = 9,
 };
 
 enum asym_cipher_mode {
