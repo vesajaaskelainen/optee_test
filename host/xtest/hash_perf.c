@@ -357,7 +357,7 @@ extern void hash_perf_run_test(int algo, size_t size, unsigned int n,
 		t = run_test_once((uint8_t *)in_shm.buffer + offset, size,
 				  random_in, &op);
 		update_stats(&stats, t);
-		if (n % (n0 / 10) == 0)
+		if (n0 < 10 || n % (n0 / 10) == 0)
 			vverbose("#");
 	}
 	vverbose("\n");
