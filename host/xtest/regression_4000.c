@@ -8477,6 +8477,56 @@ out:
 	Do_ADBG_EndSubCase(c, NULL);
 }
 
+/*
+ * TEE_AEInit() with an AES-CCM nonce the algorithm does not take: with
+ * panics masked TEE_PANIC_BAD_IV, and the TA goes on
+ */
+static void test_4026_ae_init_nonce(ADBG_Case_t *c, TEEC_Session *s)
+{
+	static const struct {
+		size_t nonce_len;
+		size_t payload_len;
+	} bad[] = {
+		{ 6, 16 },	/* shorter than 7 bytes */
+		{ 14, 16 },	/* longer than 13 bytes */
+		{ 13, 0x10000 },/* no room for the payload length */
+	};
+	static const uint8_t nonce[16] = { };
+	TEE_OperationHandle oph = TEE_HANDLE_NULL;
+	bool state = false;
+	size_t n = 0;
+
+	Do_ADBG_BeginSubCase(c, "TEE_AEInit() AES-CCM nonce, masked");
+
+	if (!ADBG_EXPECT_TEEC_SUCCESS(c,
+		ta_crypt_cmd_mask_panics(s, 1, &state)))
+		goto out;
+
+	for (n = 0; n < ARRAY_SIZE(bad); n++) {
+		if (!ps_aes_op(c, s, TEE_ALG_AES_CCM, TEE_MODE_ENCRYPT, 128,
+			       128, &oph))
+			break;
+		ADBG_EXPECT_TEEC_RESULT(c, TEE_PANIC_BAD_IV,
+			ta_crypt_cmd_ae_init(c, s, oph, nonce,
+					     bad[n].nonce_len, 16, 0,
+					     bad[n].payload_len));
+		ta_crypt_cmd_free_operation(c, s, oph);
+		oph = TEE_HANDLE_NULL;
+	}
+
+	/* A valid nonce still initializes the next operation */
+	if (ps_aes_op(c, s, TEE_ALG_AES_CCM, TEE_MODE_ENCRYPT, 128, 128,
+		      &oph)) {
+		ADBG_EXPECT_TEEC_SUCCESS(c,
+			ta_crypt_cmd_ae_init(c, s, oph, nonce, 13, 16, 0, 16));
+		ta_crypt_cmd_free_operation(c, s, oph);
+	}
+
+	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(s, 0, &state));
+out:
+	Do_ADBG_EndSubCase(c, NULL);
+}
+
 static void xtest_tee_test_4026(ADBG_Case_t *c)
 {
 	TEEC_Session session = { };
@@ -8493,6 +8543,7 @@ static void xtest_tee_test_4026(ADBG_Case_t *c)
 	test_4026_ae_update_aad(c, &session);
 	test_4026_derive_key(c, &session);
 	test_4026_asymmetric(c, &session);
+	test_4026_ae_init_nonce(c, &session);
 
 	Do_ADBG_BeginSubCase(c, "Other _PS functions");
 	ADBG_EXPECT_TEEC_SUCCESS(c, ta_crypt_cmd_mask_panics(&session, 0,
