@@ -18867,6 +18867,55 @@ static void cktest_eddsa_generated(ADBG_Case_t *c, CK_SESSION_HANDLE session,
 	ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, pub));
 }
 
+/*
+ * Import an Edwards key with values of @value_len and @point_len bytes
+ * (0: no such attribute), which does not fit the curve of @params: the
+ * TA refuses it with CKR_ATTRIBUTE_VALUE_INVALID.
+ */
+static void cktest_edwards_bad_size(ADBG_Case_t *c, CK_SESSION_HANDLE session,
+				    uint8_t *params, size_t params_len,
+				    CK_OBJECT_CLASS cls, size_t value_len,
+				    size_t point_len)
+{
+	CK_KEY_TYPE key_type = CKK_EC_EDWARDS;
+	CK_ATTRIBUTE_TYPE usage = CKA_VERIFY;
+	CK_BBOOL t = CK_TRUE;
+	uint8_t value[64] = { 1 };
+	uint8_t point[64] = { 2 };
+	CK_ATTRIBUTE tmpl[6] = {
+		{ CKA_CLASS, &cls, sizeof(cls) },
+		{ CKA_KEY_TYPE, &key_type, sizeof(key_type) },
+		{ CKA_EC_PARAMS, params, params_len },
+		{ usage, &t, sizeof(t) },
+	};
+	CK_ULONG count = 4;
+	CK_OBJECT_HANDLE hdl = CK_INVALID_HANDLE;
+	CK_RV rv = CKR_GENERAL_ERROR;
+
+	if (cls == CKO_PRIVATE_KEY)
+		tmpl[3].type = CKA_SIGN;
+	if (value_len) {
+		tmpl[count].type = CKA_VALUE;
+		tmpl[count].pValue = value;
+		tmpl[count].ulValueLen = value_len;
+		count++;
+	}
+	if (point_len) {
+		tmpl[count].type = CKA_EC_POINT;
+		tmpl[count].pValue = point;
+		tmpl[count].ulValueLen = point_len;
+		count++;
+	}
+
+	Do_ADBG_Log("%s key, CKA_VALUE %zu, CKA_EC_POINT %zu bytes",
+		    cls == CKO_PRIVATE_KEY ? "private" : "public", value_len,
+		    point_len);
+	rv = C_CreateObject(session, tmpl, count, &hdl);
+	ADBG_EXPECT_CK_RESULT(c, CKR_ATTRIBUTE_VALUE_INVALID, rv);
+	if (rv == CKR_OK)
+		ADBG_EXPECT_CK_OK(c, C_DestroyObject(session, hdl));
+}
+
 static void xtest_pkcs11_test_1058(ADBG_Case_t *c)
 {
 	CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
@@ -18929,6 +18978,29 @@ static void xtest_pkcs11_test_1058(ADBG_Case_t *c)
 	Do_ADBG_BeginSubCase(c, "Generated id-Ed25519 key pair");
 	cktest_eddsa_generated(c, session, cktest_ed25519_oid,
 			       sizeof(cktest_ed25519_oid), 64);
+	Do_ADBG_EndSubCase(c, NULL);
+
+	Do_ADBG_BeginSubCase(c, "Edwards keys of sizes not of their curve");
+	/* Ed25519: 32 bytes; a public value in a DER OCTET STRING is 34 */
+	cktest_edwards_bad_size(c, session, cktest_ed25519_oid,
+				sizeof(cktest_ed25519_oid), CKO_PRIVATE_KEY,
+				31, 32);
+	cktest_edwards_bad_size(c, session, cktest_ed25519_oid,
+				sizeof(cktest_ed25519_oid), CKO_PRIVATE_KEY,
+				32, 33);
+	cktest_edwards_bad_size(c, session, cktest_ed25519_oid,
+				sizeof(cktest_ed25519_oid), CKO_PUBLIC_KEY,
+				0, 31);
+	cktest_edwards_bad_size(c, session, cktest_ed25519_oid,
+				sizeof(cktest_ed25519_oid), CKO_PUBLIC_KEY,
+				0, 34);
+	/* Ed448: 57 bytes */
+	cktest_edwards_bad_size(c, session, cktest_ed448_oid,
+				sizeof(cktest_ed448_oid), CKO_PRIVATE_KEY,
+				56, 57);
+	cktest_edwards_bad_size(c, session, cktest_ed448_oid,
+				sizeof(cktest_ed448_oid), CKO_PUBLIC_KEY,
+				0, 58);
 	Do_ADBG_EndSubCase(c, NULL);
 out:
 	ADBG_EXPECT_CK_OK(c, C_CloseSession(session));
